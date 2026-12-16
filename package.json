@@ -12,7 +12,8 @@
     "dev": "node --watch src/server.js",
     "test": "node --test",
     "oauth:check": "node scripts/oauth-check.js",
-    "deploy:registry": "node scripts/deploy-rev-registry.js"
+    "deploy:registry": "node scripts/deploy-rev-registry.js",
+    "example:connect": "node examples/connect-demo/server.js"
   },
   "dependencies": {
     "@noble/curves": "1.9.7",

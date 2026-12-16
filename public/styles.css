@@ -3237,3 +3237,147 @@ pre.code-block.light {
     scroll-behavior: auto !important;
   }
 }
+
+/* ── connect with BYOID ────────────────────────────────────────────────── */
+
+.connect-layout {
+  padding-top: 28px;
+}
+
+.connect-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.connect-title {
+  font-family: var(--font-serif);
+  font-size: 1.9rem;
+  font-weight: 500;
+  line-height: 1.12;
+  margin-bottom: 10px;
+}
+
+.trust-now {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 4px 0 12px;
+}
+
+.trust-now .rating-value {
+  font-family: var(--font-serif);
+  font-size: 2.2rem;
+  line-height: 1;
+}
+
+.rating-ladder {
+  list-style: none;
+  padding: 0;
+  margin: 10px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rating-step {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+  opacity: 0.72;
+}
+
+.rating-step.is-reached {
+  opacity: 1;
+}
+
+.rating-step.is-current {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  opacity: 1;
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.rating-num {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-weight: 700;
+  font-size: 0.8rem;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  flex: 0 0 auto;
+}
+
+.rating-step.is-current .rating-num {
+  background: var(--accent);
+  color: #fff;
+  border-color: var(--accent);
+}
+
+.rating-meta {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.25;
+  margin-right: auto;
+}
+
+.factor-list {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.factor-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.83rem;
+}
+
+.ignored-list li {
+  color: var(--muted);
+}
+
+.guidance-list {
+  margin: 8px 0 0;
+  padding-left: 20px;
+  color: var(--ink-2);
+  font-size: 0.85rem;
+}
+
+.guidance-list li + li {
+  margin-top: 4px;
+}
+
+.connect-actions {
+  margin-top: 16px;
+}
+
+.connect-error {
+  max-width: 720px;
+  margin: 0 auto;
+}
+
+.callout-error {
+  background: var(--red-soft);
+  border-color: #ecc5bf;
+  color: var(--red);
+}
+
+@media (max-width: 860px) {
+  .connect-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

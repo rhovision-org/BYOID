@@ -35,6 +35,17 @@ export function sendText(res, status, body, contentType = 'text/plain; charset=u
   res.end(payload);
 }
 
+export function sendHtml(res, status, body, headers = {}) {
+  const payload = String(body);
+  res.writeHead(status, {
+    'content-type': 'text/html; charset=utf-8',
+    'content-length': Buffer.byteLength(payload),
+    'cache-control': 'no-store',
+    ...headers,
+  });
+  res.end(payload);
+}
+
 export function redirect(res, location, status = 302) {
   res.writeHead(status, { location, 'cache-control': 'no-store' });
   res.end();
@@ -118,11 +129,9 @@ const MIME = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
-export async function serveStatic(res, publicDir, pathname) {
-  const relative = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
-  if (relative.includes('\0')) return false;
-  const resolved = path.resolve(publicDir, relative);
-  const root = path.resolve(publicDir);
+async function sendStaticFile(res, root, relative) {
+  if (!relative || relative.includes('\0')) return false;
+  const resolved = path.resolve(root, relative);
   if (resolved !== root && !resolved.startsWith(`${root}${path.sep}`)) return false;
   let stat;
   try {
@@ -143,6 +152,18 @@ export async function serveStatic(res, publicDir, pathname) {
   res.writeHead(200, headers);
   res.end(body);
   return true;
+}
+
+export async function serveStatic(res, publicDir, pathname) {
+  const root = path.resolve(publicDir);
+  const relative = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+  return sendStaticFile(res, root, relative);
+}
+
+/** Serve a named file from publicDir (used for the /oauth/authorize connect page). */
+export async function serveStaticFile(res, publicDir, relative) {
+  const clean = String(relative ?? '').replace(/^\/+/, '');
+  return sendStaticFile(res, path.resolve(publicDir), clean);
 }
 
 export function securityHeaders(res) {

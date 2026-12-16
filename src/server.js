@@ -7,6 +7,8 @@ import { RholoClient, RholoError } from './rholo.js';
 import { AnchorError, AnchorService } from './anchor.js';
 import { Agent } from './agent.js';
 import { ANCHOR_STEPS, JobStore } from './jobs.js';
+import { OAuthError, createOAuthProvider, loadClients } from './oauth.js';
+import { registerOAuthRoutes } from './oauth-routes.js';
 import {
   SessionStore,
   ensureSession,
@@ -93,7 +95,20 @@ const sessions = new SessionStore({ ttlMs: config.sessionTtlMs });
 const anchorLimiter = new RateLimiter({ max: config.rateLimit.anchorPerMinute });
 const demoLimiter = new RateLimiter({ max: config.rateLimit.demoPerMinute });
 
+// BYOID as an OAuth/OIDC provider for relying apps: static client registry,
+// server-computed trust ratings and single-use consents / authorization codes.
+const oauthClients = await loadClients(config.oauth.clientsFile);
+const oidcProvider = createOAuthProvider({
+  agent,
+  clients: oauthClients,
+  publicUrl: config.publicUrl,
+  resolveDid: (did) => anchors.resolve(did, { force: true }),
+  readRevCards: async (address) => (await readRevProofCards(address)).cards,
+});
+
 const router = new Router();
+
+registerOAuthRoutes(router, { provider: oidcProvider, publicDir: config.publicDir });
 
 // ── helpers ─────────────────────────────────────────────────────────────────
 
@@ -697,6 +712,15 @@ async function handler(req, res) {
       res.destroy();
       return;
     }
+    if (error instanceof OAuthError) {
+      sendJson(
+        res,
+        error.status,
+        { error: error.error, error_description: error.description },
+        { 'cache-control': 'no-store' },
+      );
+      return;
+    }
     if (error instanceof HttpError) {
       const headers = {};
       if (error.extra?.retryAfter) headers['retry-after'] = String(error.extra.retryAfter);
@@ -749,6 +773,9 @@ server.listen(config.port, config.host, () => {
   log.info(`  agent key  ${agent.fingerprint}`);
   log.info(
     `  providers  ${PROVIDER_IDS.map((id) => `${id}=${providerConfig(id).mode}`).join(' ')}`,
+  );
+  log.info(
+    `  connect    ${oauthClients.length} OAuth client(s) · ${oidcProvider.issuer}/oauth/authorize`,
   );
   log.info('');
   client
