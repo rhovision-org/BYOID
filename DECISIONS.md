@@ -7,6 +7,7 @@ records BYOID's own.
 
 | Date | Decision | Why | Where |
 | --- | --- | --- | --- |
+| 2026-12-16 | Trust ratings are server-computed from anchored factors; demo links are displayed as ignored and never count; approval needs a DID-key signature over a server consent | A relying app needs one authoritative rating, demo evidence must not buy trust, and public evidence alone must not mint a token for another DID | [docs/oauth-provider.md](docs/oauth-provider.md), [src/trust.js](src/trust.js) |
 | 2026-11-09 | Use the shared MrE work for risk scoring instead of building a scorer here | Rooms, governance and identity need the same update, and nodes must agree exactly | [#11](https://github.com/rhovision-org/BYOID/issues/11), [QLF#221](https://github.com/rhovision-org/quantum-logical-framework/issues/221) |
 | 2026-11-09 | Contracts authenticate callers by `deployerId`, are found by registry URI, reply on caller-created channels, and keep state grow-only where possible | Public string names can be overwritten or intercepted, and caller-supplied names prove nothing | [docs/contracts.md](docs/contracts.md) |
 | 2026-11-09 | Bind a secp256k1 controller key to each DID until rholo can verify P-256 | DID keys are P-256, and rholo verifies only secp256k1 and ed25519 | [#1](https://github.com/rhovision-org/BYOID/issues/1), [rholo#560](https://github.com/rhovision-org/rholo/issues/560) |
