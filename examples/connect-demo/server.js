@@ -186,7 +186,7 @@ function handleStart(url, res) {
   }
   const state = randomToken(32);
   const verifier = randomToken(48);
-  pending.set(state, { verifier, trust, createdAt: now });
+  pending.set(state, { verifier, trust: Number(trust), createdAt: now });
   const params = new URLSearchParams({
     response_type: 'code',
     client_id: CLIENT_ID,
@@ -251,7 +251,11 @@ async function verifyIdToken(idToken, { requiredRating = 0 } = {}) {
   if (!Number.isInteger(payload.byoid_factors) || payload.byoid_factors < 0) {
     throw new Error('byoid_factors claim is missing or invalid');
   }
-  const requested = Number.isInteger(requiredRating) ? requiredRating : 0;
+  const parsedRequired = Number(requiredRating);
+  const requested =
+    Number.isInteger(parsedRequired) && parsedRequired >= 0 && parsedRequired <= 4
+      ? parsedRequired
+      : 0;
   if (payload.byoid_trust < requested) {
     throw new Error(
       `trust rating ${payload.byoid_trust} is below the requested minimum ${requested}`,

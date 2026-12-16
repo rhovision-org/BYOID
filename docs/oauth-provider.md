@@ -324,7 +324,12 @@ pending requests across restarts.
   `{ "error": { "code": "rate-limited", "message": … }, "retryAfter": n }`
   and a `Retry-After` header. `/oauth/token` answers HTTP 429 with
   `{ "error": "temporarily_unavailable", "error_description": … }`, a
-  `Retry-After` header and `Cache-Control: no-store`.
+  `Retry-After` header and `Cache-Control: no-store`. In the documented nginx
+  deployment (`deploy/nginx/byoid.rhobot.net.conf`) the proxy connects from
+  loopback, and `X-Forwarded-For` is not trusted, so the limiter sees the proxy
+  address: behind that proxy the limit behaves as one shared bucket for all
+  clients. Size `OAUTH_RATE_LIMIT` for the deployment; trusted-proxy client IP
+  handling is a later change.
 - **Bounded in-memory stores.** Consents and authorization codes are capped at
   10,000 entries each (`MAX_CONSENTS`, `MAX_CODES`). Entries past twice their
   TTL are swept first, then the oldest entry is evicted, so repeated
@@ -337,7 +342,7 @@ pending requests across restarts.
 npm test
 ```
 
-`npm test` runs 66 tests: 31 existing suites, 9 in `test/trust.test.js` and 26
+`npm test` runs 66 tests: 31 existing tests, 9 in `test/trust.test.js` and 26
 in `test/oauth-provider.test.js`.
 
 - `test/trust.test.js` — rating thresholds at 2/4/8/16 and below 2; distinct
