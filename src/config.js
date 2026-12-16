@@ -118,6 +118,7 @@ export const config = {
   rateLimit: {
     anchorPerMinute: envInt('ANCHOR_RATE_LIMIT', 30),
     demoPerMinute: envInt('DEMO_RATE_LIMIT', 30),
+    oauthPerMinute: envInt('OAUTH_RATE_LIMIT', 60),
   },
 };
 

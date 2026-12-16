@@ -6,6 +6,9 @@
 
 import {
   HttpError,
+  RateLimiter,
+  clientIp,
+  rateLimit,
   readBody,
   readJsonBody,
   sendHtml,
@@ -82,9 +85,21 @@ export function renderAuthorizeErrorPage(error) {
  * Register the provider routes on a Router.
  *
  * @param {import('./http.js').Router} router
- * @param {{ provider: ReturnType<import('./oauth.js').createOAuthProvider>, publicDir: string }} options
+ * @param {object} options
+ * @param {ReturnType<import('./oauth.js').createOAuthProvider>} options.provider
+ * @param {string} options.publicDir
+ * @param {import('./http.js').RateLimiter} [options.rateLimiter] per-IP limiter for assess/approve/deny
+ * @param {import('./http.js').RateLimiter} [options.tokenRateLimiter] per-IP limiter for /oauth/token
  */
-export function registerOAuthRoutes(router, { provider, publicDir }) {
+export function registerOAuthRoutes(
+  router,
+  {
+    provider,
+    publicDir,
+    rateLimiter = new RateLimiter({ max: 60 }),
+    tokenRateLimiter = new RateLimiter({ max: 60 }),
+  },
+) {
   const sendDiscovery = async (req, res) => {
     sendJson(res, 200, provider.discovery());
   };
@@ -107,22 +122,34 @@ export function registerOAuthRoutes(router, { provider, publicDir }) {
   });
 
   router.post('/api/oauth/assess', async (req, res) => {
+    rateLimit(rateLimiter, req, 'OAuth assess');
     const body = await readJsonBody(req, provider.maxBodyBytes);
     sendJson(res, 200, await provider.assess(body));
   });
 
   router.post('/api/oauth/approve', async (req, res) => {
+    rateLimit(rateLimiter, req, 'OAuth approve');
     const body = await readJsonBody(req, provider.maxBodyBytes);
     sendJson(res, 200, await provider.approve(body));
   });
 
   router.post('/api/oauth/deny', async (req, res) => {
+    rateLimit(rateLimiter, req, 'OAuth deny');
     const body = await readJsonBody(req, provider.maxBodyBytes);
     sendJson(res, 200, await provider.deny(body));
   });
 
   router.post('/oauth/token', async (req, res) => {
     try {
+      const hit = tokenRateLimiter.hit(clientIp(req));
+      if (!hit.ok) {
+        throw new OAuthError(
+          429,
+          'temporarily_unavailable',
+          `the token endpoint rate limit was reached; retry after ${hit.retryAfter}s`,
+          { retryAfter: hit.retryAfter },
+        );
+      }
       const contentType = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
       if (contentType !== 'application/x-www-form-urlencoded') {
         throw new OAuthError(
@@ -137,11 +164,13 @@ export function registerOAuthRoutes(router, { provider, publicDir }) {
       sendJson(res, 200, tokens, { pragma: 'no-cache' });
     } catch (error) {
       if (error instanceof OAuthError) {
+        const headers = { 'cache-control': 'no-store' };
+        if (error.extra?.retryAfter) headers['retry-after'] = String(error.extra.retryAfter);
         sendJson(
           res,
           error.status,
           { error: error.error, error_description: error.description },
-          { 'cache-control': 'no-store' },
+          headers,
         );
         return;
       }

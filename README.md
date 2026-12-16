@@ -55,7 +55,7 @@ The Node app performs live anchor reads and writes against the rholo playground.
 ```bash
 npm install
 npm start          # http://127.0.0.1:3000
-npm test           # 60 unit/HTTP tests
+npm test           # 66 unit/HTTP tests
 npm run oauth:check
 npm run example:connect   # sample relying app on http://127.0.0.1:4321 (needs npm start)
 ```

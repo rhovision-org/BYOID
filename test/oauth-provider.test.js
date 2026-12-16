@@ -12,7 +12,7 @@ import {
   randomBase64Url,
   utf8,
 } from '../src/crypto.js';
-import { HttpError, Router, securityHeaders, sendJson, serveStatic } from '../src/http.js';
+import { HttpError, RateLimiter, Router, securityHeaders, sendJson, serveStatic } from '../src/http.js';
 import {
   CONSENT_TTL_MS,
   OAuthError,
@@ -153,9 +153,14 @@ async function makeRevCard({ identity, agent, links, revKey = generateRevKey() }
   return { card, revKey };
 }
 
-async function startApp(provider) {
+async function startApp(provider, { rateLimiter, tokenRateLimiter } = {}) {
   const router = new Router();
-  registerOAuthRoutes(router, { provider, publicDir: PUBLIC_DIR });
+  registerOAuthRoutes(router, {
+    provider,
+    publicDir: PUBLIC_DIR,
+    ...(rateLimiter ? { rateLimiter } : {}),
+    ...(tokenRateLimiter ? { tokenRateLimiter } : {}),
+  });
   const server = http.createServer(async (req, res) => {
     securityHeaders(res);
     const base = `http://${req.headers.host || '127.0.0.1'}`;
@@ -179,19 +184,24 @@ async function startApp(provider) {
         return;
       }
       if (error instanceof OAuthError) {
+        const headers = { 'cache-control': 'no-store' };
+        if (error.extra?.retryAfter) headers['retry-after'] = String(error.extra.retryAfter);
         sendJson(
           res,
           error.status,
           { error: error.error, error_description: error.description },
-          { 'cache-control': 'no-store' },
+          headers,
         );
         return;
       }
       if (error instanceof HttpError) {
+        const headers = {};
+        if (error.extra?.retryAfter) headers['retry-after'] = String(error.extra.retryAfter);
         sendJson(
           res,
           error.status,
           { error: { code: error.code, message: error.message }, ...error.extra },
+          headers,
         );
         return;
       }
@@ -207,7 +217,12 @@ async function startApp(provider) {
   };
 }
 
-async function setup() {
+async function setup({
+  maxConsents,
+  maxCodes,
+  rateLimitMax,
+  tokenRateLimitMax,
+} = {}) {
   const agent = await makeAgent();
   const clock = makeClock();
   const resolutions = new Map();
@@ -219,9 +234,13 @@ async function setup() {
     now: clock.now,
     resolveDid: async (did) => resolutions.get(did) || null,
     readRevCards: async (address) => cards.get(address) || [],
+    ...(maxConsents !== undefined ? { maxConsents } : {}),
+    ...(maxCodes !== undefined ? { maxCodes } : {}),
   });
-  const app = await startApp(provider);
-  return { agent, clock, resolutions, cards, provider, app };
+  const rateLimiter = new RateLimiter({ max: rateLimitMax ?? 10_000 });
+  const tokenRateLimiter = new RateLimiter({ max: tokenRateLimitMax ?? 10_000 });
+  const app = await startApp(provider, { rateLimiter, tokenRateLimiter });
+  return { agent, clock, resolutions, cards, provider, app, rateLimiter, tokenRateLimiter };
 }
 
 function makeAuthorizeParams(overrides = {}) {
@@ -365,7 +384,7 @@ test('discovery document and JWKS have the required shape', async (t) => {
   assert.deepEqual(doc.id_token_signing_alg_values_supported, ['ES256']);
   assert.deepEqual(doc.scopes_supported, ['openid']);
   assert.deepEqual(doc.token_endpoint_auth_methods_supported, ['none']);
-  assert.deepEqual(doc.claims_supported, ['sub', 'iss', 'aud', 'exp', 'iat', 'byoid_trust']);
+  assert.deepEqual(doc.claims_supported, ['sub', 'iss', 'aud', 'exp', 'iat', 'byoid_trust', 'byoid_factors']);
   assert.equal(doc.byoid_trust.authorize_parameter, 'byoid_trust');
   assert.deepEqual(doc.byoid_trust.thresholds, [2, 4, 8, 16]);
   assert.equal(doc.byoid_trust.demo_links_count, false);
@@ -502,7 +521,9 @@ test('assess returns the server-computed rating, counted factors and a signable 
   t.after(() => ctx.app.close());
   const wallet = await buildWallet(ctx);
 
-  const { data } = await assessWallet(ctx, wallet, { overrides: { byoid_trust: '1' } });
+  const { data, body, verifier } = await assessWallet(ctx, wallet, {
+    overrides: { byoid_trust: '1' },
+  });
   assert.equal(data.did, wallet.identity.did);
   assert.equal(data.didAnchored, true);
   assert.equal(data.didDeactivated, false);
@@ -529,7 +550,8 @@ test('assess returns the server-computed rating, counted factors and a signable 
   assert.equal(data.consent.rating, 1);
   assert.equal(data.consent.factorCount, 3);
   assert.equal(data.consent.requiredRating, 1);
-  assert.equal(data.consent.codeChallenge, data.consent.codeChallenge);
+  assert.equal(data.consent.codeChallenge, body.code_challenge);
+  assert.equal(data.consent.codeChallenge, pkceChallenge(verifier));
   assert.equal(data.consent.codeChallengeMethod, 'S256');
   assert.equal(typeof data.consent.issuedAt, 'number');
   assert.equal(data.consent.expiresAt, data.consent.issuedAt + CONSENT_TTL_MS / 1000);
@@ -711,6 +733,185 @@ test('consent ids are short-lived and unknown ids are refused', async (t) => {
   });
   assert.equal(res.status, 400);
   assert.equal((await res.json()).error.code, 'consent-expired');
+});
+
+test('approve refuses when the DID becomes invalid or deactivated after assess', async (t) => {
+  const ctx = await setup();
+  t.after(() => ctx.app.close());
+  const wallet = await buildWallet(ctx);
+  const original = wallet.resolution;
+
+  let assessed = await assessWallet(ctx, wallet, { overrides: { byoid_trust: '1' } });
+  let res = await postJson(ctx.app.baseUrl, '/api/oauth/approve', {
+    consentId: assessed.data.consentId,
+    signature: await signConsent(wallet, assessed.data.consent),
+  });
+  // Sanity: the consent is valid before we change the DID state.
+  assert.equal(res.status, 200);
+
+  ctx.resolutions.set(wallet.identity.did, original);
+  assessed = await assessWallet(ctx, wallet, { overrides: { byoid_trust: '1' } });
+  ctx.resolutions.set(wallet.identity.did, {
+    ...original,
+    status: { ...original.status, deactivated: true },
+  });
+  res = await postJson(ctx.app.baseUrl, '/api/oauth/approve', {
+    consentId: assessed.data.consentId,
+    signature: await signConsent(wallet, assessed.data.consent),
+  });
+  assert.equal(res.status, 400);
+  assert.equal((await res.json()).error.code, 'did-not-resolved');
+
+  ctx.resolutions.set(wallet.identity.did, original);
+  assessed = await assessWallet(ctx, wallet, { overrides: { byoid_trust: '1' } });
+  ctx.resolutions.set(wallet.identity.did, {
+    ...original,
+    status: { ...original.status, valid: false },
+  });
+  res = await postJson(ctx.app.baseUrl, '/api/oauth/approve', {
+    consentId: assessed.data.consentId,
+    signature: await signConsent(wallet, assessed.data.consent),
+  });
+  assert.equal(res.status, 400);
+  assert.equal((await res.json()).error.code, 'did-not-resolved');
+
+  ctx.resolutions.set(wallet.identity.did, original);
+  assessed = await assessWallet(ctx, wallet, { overrides: { byoid_trust: '1' } });
+  ctx.resolutions.delete(wallet.identity.did);
+  res = await postJson(ctx.app.baseUrl, '/api/oauth/approve', {
+    consentId: assessed.data.consentId,
+    signature: await signConsent(wallet, assessed.data.consent),
+  });
+  assert.equal(res.status, 400);
+  assert.equal((await res.json()).error.code, 'did-not-resolved');
+});
+
+test('OAuth JSON endpoints rate-limit per IP with retry-after', async (t) => {
+  const ctx = await setup({ rateLimitMax: 2 });
+  t.after(() => ctx.app.close());
+  const wallet = await buildWallet(ctx);
+  const { body } = buildAssessBody(wallet);
+  const assess = () => postJson(ctx.app.baseUrl, '/api/oauth/assess', body);
+
+  let res = await assess();
+  assert.equal(res.status, 200);
+  res = await assess();
+  assert.equal(res.status, 200);
+  res = await assess();
+  assert.equal(res.status, 429);
+  assert.equal(res.headers.get('cache-control'), 'no-store');
+  assert.match(res.headers.get('retry-after'), /^\d+$/);
+  let data = await res.json();
+  assert.equal(data.error.code, 'rate-limited');
+  assert.equal(typeof data.retryAfter, 'number');
+
+  // approve and deny share the same OAuth limiter.
+  res = await postJson(ctx.app.baseUrl, '/api/oauth/approve', {
+    consentId: 'not-a-consent',
+    signature: 'not-a-signature',
+  });
+  assert.equal(res.status, 429);
+  assert.match(res.headers.get('retry-after'), /^\d+$/);
+  res = await postJson(ctx.app.baseUrl, '/api/oauth/deny', { consentId: 'not-a-consent' });
+  assert.equal(res.status, 429);
+  data = await res.json();
+  assert.equal(data.error.code, 'rate-limited');
+});
+
+test('token endpoint rate-limit returns temporarily_unavailable', async (t) => {
+  const ctx = await setup({ tokenRateLimitMax: 1 });
+  t.after(() => ctx.app.close());
+  const wallet = await buildWallet(ctx);
+
+  const first = await obtainCode(ctx, wallet, { overrides: { byoid_trust: '1' } });
+  let result = await tokenRequest(ctx, first.form);
+  assert.equal(result.status, 200);
+
+  const second = await obtainCode(ctx, wallet, { overrides: { byoid_trust: '1' } });
+  result = await tokenRequest(ctx, second.form);
+  assert.equal(result.status, 429);
+  assert.equal(result.body.error, 'temporarily_unavailable');
+  assert.equal(result.headers.get('cache-control'), 'no-store');
+  assert.match(result.headers.get('retry-after'), /^\d+$/);
+});
+
+test('the consent and code stores are capped and evict the oldest entries', async (t) => {
+  const ctx = await setup({ maxConsents: 2, maxCodes: 1 });
+  t.after(() => ctx.app.close());
+  const wallet = await buildWallet(ctx);
+
+  const first = await assessWallet(ctx, wallet, { overrides: { byoid_trust: '1' } });
+  const second = await assessWallet(ctx, wallet, { overrides: { byoid_trust: '1' } });
+  const third = await assessWallet(ctx, wallet, { overrides: { byoid_trust: '1' } });
+
+  // maxConsents=2: the third assessment evicted the first consent.
+  let res = await postJson(ctx.app.baseUrl, '/api/oauth/approve', {
+    consentId: first.data.consentId,
+    signature: await signConsent(wallet, first.data.consent),
+  });
+  assert.equal(res.status, 400);
+  assert.equal((await res.json()).error.code, 'invalid-consent');
+
+  res = await postJson(ctx.app.baseUrl, '/api/oauth/approve', {
+    consentId: second.data.consentId,
+    signature: await signConsent(wallet, second.data.consent),
+  });
+  assert.equal(res.status, 200);
+  const secondCode = new URL((await res.json()).redirectTo).searchParams.get('code');
+
+  res = await postJson(ctx.app.baseUrl, '/api/oauth/approve', {
+    consentId: third.data.consentId,
+    signature: await signConsent(wallet, third.data.consent),
+  });
+  assert.equal(res.status, 200);
+  const thirdCode = new URL((await res.json()).redirectTo).searchParams.get('code');
+
+  // maxCodes=1: the second approval evicted the first code.
+  let token = await tokenRequest(ctx, {
+    grant_type: 'authorization_code',
+    code: secondCode,
+    redirect_uri: REDIRECT_URI,
+    client_id: CLIENT_ID,
+    code_verifier: second.verifier,
+  });
+  assert.equal(token.status, 400);
+  assert.equal(token.body.error, 'invalid_grant');
+
+  token = await tokenRequest(ctx, {
+    grant_type: 'authorization_code',
+    code: thirdCode,
+    redirect_uri: REDIRECT_URI,
+    client_id: CLIENT_ID,
+    code_verifier: third.verifier,
+  });
+  assert.equal(token.status, 200);
+  assert.equal(typeof token.body.id_token, 'string');
+});
+
+test('token endpoint refuses a non-form content type and an unknown code', async (t) => {
+  const ctx = await setup();
+  t.after(() => ctx.app.close());
+
+  const wrongType = await fetch(`${ctx.app.baseUrl}/oauth/token`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ grant_type: 'authorization_code', code: 'x' }),
+  });
+  assert.equal(wrongType.status, 400);
+  assert.equal(wrongType.headers.get('cache-control'), 'no-store');
+  const wrongBody = await wrongType.json();
+  assert.equal(wrongBody.error, 'invalid_request');
+  assert.match(wrongBody.error_description, /application\/x-www-form-urlencoded/);
+
+  const unknown = await tokenRequest(ctx, {
+    grant_type: 'authorization_code',
+    code: 'not-a-real-code',
+    redirect_uri: REDIRECT_URI,
+    client_id: CLIENT_ID,
+    code_verifier: randomBase64Url(48),
+  });
+  assert.equal(unknown.status, 400);
+  assert.equal(unknown.body.error, 'invalid_grant');
 });
 
 test('the full code flow returns an ES256 ID token with the DID and trust rating', async (t) => {

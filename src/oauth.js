@@ -37,6 +37,8 @@ export const CONSENT_TTL_MS = 10 * 60 * 1000;
 export const CODE_TTL_MS = 120 * 1000;
 export const ID_TOKEN_TTL_SECONDS = 3600;
 export const SUPPORTED_SCOPES = Object.freeze(['openid']);
+export const MAX_CONSENTS = 10_000;
+export const MAX_CODES = 10_000;
 
 const CONSENT_TYPE = 'byoid.oauth.consent';
 const CONSENT_VERSION = 1;
@@ -45,12 +47,13 @@ const PKCE_VERIFIER_RE = /^[A-Za-z0-9\-._~]{43,128}$/;
 
 /** Standard OAuth token-endpoint error, rendered as { error, error_description }. */
 export class OAuthError extends Error {
-  constructor(status, error, description) {
+  constructor(status, error, description, extra = {}) {
     super(description || error);
     this.name = 'OAuthError';
     this.status = status;
     this.error = error;
     this.description = description || error;
+    this.extra = extra;
   }
 }
 
@@ -142,6 +145,8 @@ export function createOAuthProvider({
   codeTtlMs = CODE_TTL_MS,
   idTokenTtlSeconds = ID_TOKEN_TTL_SECONDS,
   maxBodyBytes = 64 * 1024,
+  maxConsents = MAX_CONSENTS,
+  maxCodes = MAX_CODES,
 } = {}) {
   if (!agent?.publicJwk || !agent?.privateJwk || !agent?.kid) {
     throw new Error('OAuth provider requires a signing agent (privateJwk, publicJwk, kid)');
@@ -155,10 +160,21 @@ export function createOAuthProvider({
   const registry = new Map(normalizeClients(clients).map((client) => [client.clientId, client]));
   const consents = new Map();
   const codes = new Map();
+  const consentCap = Number.isInteger(maxConsents) && maxConsents > 0 ? maxConsents : MAX_CONSENTS;
+  const codeCap = Number.isInteger(maxCodes) && maxCodes > 0 ? maxCodes : MAX_CODES;
 
   function sweep(store, nowMs, minTtlMs) {
     for (const [key, record] of store) {
       if (nowMs > record.expiresAt + minTtlMs) store.delete(key);
+    }
+  }
+
+  /** Bound an in-memory store by evicting its oldest entries (Map insertion order). */
+  function capStore(store, max) {
+    while (store.size >= max) {
+      const oldest = store.keys().next().value;
+      if (oldest === undefined) break;
+      store.delete(oldest);
     }
   }
 
@@ -173,7 +189,7 @@ export function createOAuthProvider({
     id_token_signing_alg_values_supported: ['ES256'],
     scopes_supported: [...SUPPORTED_SCOPES],
     token_endpoint_auth_methods_supported: ['none'],
-    claims_supported: ['sub', 'iss', 'aud', 'exp', 'iat', 'byoid_trust'],
+    claims_supported: ['sub', 'iss', 'aud', 'exp', 'iat', 'byoid_trust', 'byoid_factors'],
     subject_types_supported: ['public'],
     byoid_trust: {
       authorize_parameter: 'byoid_trust',
@@ -343,6 +359,7 @@ export function createOAuthProvider({
       issuedAt,
       expiresAt,
     };
+    capStore(consents, consentCap);
     consents.set(consentId, {
       consent,
       request,
@@ -450,6 +467,7 @@ export function createOAuthProvider({
     const nowMs = now();
     sweep(codes, nowMs, codeTtlMs);
     const code = randomBase64Url(32);
+    capStore(codes, codeCap);
     codes.set(code, {
       code,
       createdAt: nowMs,

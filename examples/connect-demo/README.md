@@ -62,12 +62,15 @@ thresholds are 2, 4, 8 and 16 factors for ratings 1, 2, 3 and 4.
 - The callback `state` matches a pending request (single-use, 10 minute TTL).
 - `/oauth/token` accepts the code with the PKCE `code_verifier` and returns an
   `id_token`.
-- The ID token is a compact JWS with `alg: ES256` and a `kid` that resolves to
-  a P-256 JWK in `/oauth/jwks.json`; the signature verifies with WebCrypto.
+- The ID token is a compact JWS with `alg: ES256`; its `header.kid` must be
+  present and match a P-256 JWK in `/oauth/jwks.json` exactly (no `keys[0]`
+  fallback), and the signature verifies with WebCrypto.
 - `iss` equals `BYOID_URL`, `aud` equals the client id, `exp` is in the future,
   and `iat` is not in the future.
 - `sub` is a `did:byoid:` identifier, `byoid_trust` is an integer 0–4, and
   `byoid_factors` is a non-negative integer.
+- `byoid_trust` is at least the minimum rating selected on the home page; an
+  ID token below the requested rating is rejected and the page says so.
 
 This is a loopback demo, not a production client. It keeps pending requests in
 memory and does not display or use the opaque `access_token` (there is no

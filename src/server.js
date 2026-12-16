@@ -19,7 +19,7 @@ import {
   HttpError,
   RateLimiter,
   Router,
-  clientIp,
+  rateLimit,
   readBody,
   readJsonBody,
   redirect,
@@ -94,6 +94,8 @@ const jobs = new JobStore();
 const sessions = new SessionStore({ ttlMs: config.sessionTtlMs });
 const anchorLimiter = new RateLimiter({ max: config.rateLimit.anchorPerMinute });
 const demoLimiter = new RateLimiter({ max: config.rateLimit.demoPerMinute });
+const oauthLimiter = new RateLimiter({ max: config.rateLimit.oauthPerMinute });
+const oauthTokenLimiter = new RateLimiter({ max: config.rateLimit.oauthPerMinute });
 
 // BYOID as an OAuth/OIDC provider for relying apps: static client registry,
 // server-computed trust ratings and single-use consents / authorization codes.
@@ -108,7 +110,12 @@ const oidcProvider = createOAuthProvider({
 
 const router = new Router();
 
-registerOAuthRoutes(router, { provider: oidcProvider, publicDir: config.publicDir });
+registerOAuthRoutes(router, {
+  provider: oidcProvider,
+  publicDir: config.publicDir,
+  rateLimiter: oauthLimiter,
+  tokenRateLimiter: oauthTokenLimiter,
+});
 
 // ── helpers ─────────────────────────────────────────────────────────────────
 
@@ -220,15 +227,6 @@ async function publishRevProofCard(address, card) {
     postStateHash: executed.block.postStateHash || null,
     term,
   };
-}
-
-function rateLimit(limiter, req, label) {
-  const result = limiter.hit(clientIp(req));
-  if (!result.ok) {
-    throw new HttpError(429, 'rate-limited', `${label} rate limit reached; try again shortly`, {
-      retryAfter: result.retryAfter,
-    });
-  }
 }
 
 let chainStatusCache = { at: 0, body: null };
@@ -713,11 +711,13 @@ async function handler(req, res) {
       return;
     }
     if (error instanceof OAuthError) {
+      const headers = { 'cache-control': 'no-store' };
+      if (error.extra?.retryAfter) headers['retry-after'] = String(error.extra.retryAfter);
       sendJson(
         res,
         error.status,
         { error: error.error, error_description: error.description },
-        { 'cache-control': 'no-store' },
+        headers,
       );
       return;
     }

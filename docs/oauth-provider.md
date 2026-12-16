@@ -124,7 +124,7 @@ Discovery is `issuer = PUBLIC_URL` and endpoints are under `PUBLIC_URL`.
 ["authorization_code"]`, `code_challenge_methods_supported: ["S256"]`,
 `id_token_signing_alg_values_supported: ["ES256"]`, `scopes_supported:
 ["openid"]`, `token_endpoint_auth_methods_supported: ["none"]`,
-`claims_supported: ["sub","iss","aud","exp","iat","byoid_trust"]`. A
+`claims_supported: ["sub","iss","aud","exp","iat","byoid_trust","byoid_factors"]`. A
 `byoid_trust` extension object documents the `byoid_trust` minimum-rating
 parameter (0–4) and the 2/4/8/16 thresholds.
 
@@ -205,9 +205,15 @@ client, redirect URI, state, PKCE challenge, DID and the assessed rating.
 `POST /api/oauth/approve` consumes the consent synchronously before any await
 or code creation, so two racing approvals cannot both mint a code and a failed
 signature or requirement check burns the consent (the connect page re-checks
-for a fresh one). Consent ids expire after 10 minutes and are single-use. The
-rating is frozen in the consent at assessment time; use re-check to assess
-again.
+for a fresh one). Consent ids expire after 10 minutes and are single-use.
+
+The rating is computed at **assess** time and frozen in the consent for its
+lifetime (at most 10 minutes). `POST /api/oauth/approve` re-resolves the DID
+and re-checks that the log is still valid and not deactivated, but it does
+**not** re-run the rating or re-read REV proof cards; a card or agent-key
+change between assess and approve is only seen after a re-check. Append-only
+links limit how much can change in that window. Use **Re-check** on the
+connect page (a fresh `POST /api/oauth/assess`) whenever the wallet changed.
 
 ### `POST /oauth/token`
 
@@ -294,9 +300,11 @@ Open `http://127.0.0.1:4321`, pick a required trust rating (0–4, default 1)
 and click **Connect with BYOID**. The sample generates `state` and a PKCE
 verifier server-side, redirects to `/oauth/authorize`, validates `state` on
 `/callback`, exchanges the code at `/oauth/token`, verifies the ID token
-against `/oauth/jwks.json` (ES256 signature, `iss`, `aud`, `exp`, plus
-`byoid_trust` / `byoid_factors`) and displays the DID, trust rating and factor
-count. It never prints tokens or codes in its access log.
+against `/oauth/jwks.json` (exact `header.kid` match with no fallback, ES256
+signature, `iss`, `aud`, `exp`, `iat`, `byoid_trust` / `byoid_factors`), rejects
+an ID token whose `byoid_trust` is below the rating the person requested, and
+displays the DID, trust rating, requested minimum and factor count. It never
+prints tokens or codes in its access log.
 
 Environment variables: `PORT` (default `4321`), `BYOID_URL` (default
 `http://localhost:3000`; must equal the BYOID `PUBLIC_URL`), `BYOID_CLIENT_ID`
@@ -307,27 +315,50 @@ update `config/oauth-clients.json` (or point `OAUTH_CLIENTS_FILE` at a copy).
 The sample app is loopback-only, not a production client, and does not persist
 pending requests across restarts.
 
+## Limits and abuse controls
+
+- **Per-IP rate limits.** `POST /api/oauth/assess`, `/api/oauth/approve` and
+  `/api/oauth/deny` share one `RateLimiter`; `POST /oauth/token` has its own.
+  Each allows `OAUTH_RATE_LIMIT` requests per minute per client IP (default
+  60). The JSON routes answer HTTP 429 with
+  `{ "error": { "code": "rate-limited", "message": … }, "retryAfter": n }`
+  and a `Retry-After` header. `/oauth/token` answers HTTP 429 with
+  `{ "error": "temporarily_unavailable", "error_description": … }`, a
+  `Retry-After` header and `Cache-Control: no-store`.
+- **Bounded in-memory stores.** Consents and authorization codes are capped at
+  10,000 entries each (`MAX_CONSENTS`, `MAX_CODES`). Entries past twice their
+  TTL are swept first, then the oldest entry is evicted, so repeated
+  assessments cannot grow memory without bound. Eviction only invalidates the
+  evicted consent/code; the page re-checks or the client restarts the flow.
+
 ## Tests and honest limits
 
 ```bash
 npm test
 ```
 
+`npm test` runs 66 tests: 31 existing suites, 9 in `test/trust.test.js` and 26
+in `test/oauth-provider.test.js`.
+
 - `test/trust.test.js` — rating thresholds at 2/4/8/16 and below 2; distinct
   accounts; second account on the same provider; re-link not double counting;
   demo attestations ignored ("demo, not counted"); attestation matching and
-  failure modes; REV card counted once, invalid/non-matching/unanchored cards
-  not counted; guidance fields.
+  failure modes (including links committing to another DID's, another
+  provider's or another subject's valid attestation, reported as
+  `attestation-mismatch`); REV card counted once, invalid/non-matching/
+  unanchored cards not counted; guidance fields.
 - `test/oauth-provider.test.js` — discovery/JWKS shape; client registry
   validation; authorize refusals (unknown client, bad redirect, missing PKCE,
   bad method, bad response type, bad trust, missing state, unsupported scope);
   assess rating/factors/consent; demo links ignored end-to-end; consent
   signature verification (wrong key and tampered consent refused); trust
-  requirement refusal; consent expiry and single use; full code flow with
+  requirement refusal; approve refused when the DID becomes invalid or
+  deactivated after assess; consent expiry and single use; full code flow with
   ID-token claims and signature verified from the served JWKS; wrong
-  verifier/redirect/client/grant/expiry refused; code replay refused; deny
-  returns `access_denied` without a code; racing approvals and token
-  exchanges have exactly one winner.
+  verifier/redirect/client/grant/expiry refused; code replay refused; token
+  content-type and unknown-code refusals; OAuth JSON and token rate-limit 429
+  paths; consent/code store cap eviction; deny returns `access_denied` without
+  a code; racing approvals and token exchanges have exactly one winner.
 
 Not covered / known debt:
 
@@ -340,8 +371,15 @@ Not covered / known debt:
   provider counts distinct accounts on the same provider, the current demo
   wallet does not create a second link for the same provider. Trust rules are
   enforced server-side and tested directly.
-- Consents and codes are in-memory per server process; a restart drops pending
-  consents and codes (they are short-lived).
+- Consents and codes are in-memory per server process (capped at 10,000 each);
+  a restart drops pending consents and codes (they are short-lived).
+- The rating is computed at assess time and frozen for the consent lifetime;
+  approve re-checks DID validity/deactivation but does not re-run the rating or
+  re-read REV cards (see the consent section above).
+- OIDC `nonce` is not supported: a relying app that sends `nonce` gets no
+  `nonce` claim back. Use `state` + PKCE for request binding; accepting and
+  echoing a `nonce` (authorize parameter, consent binding, id_token claim) is
+  future work.
 - No dynamic client registration, no userinfo or protected-resource endpoint,
   no refresh tokens, no `email`/`profile` scopes.
 - Demo provider links never count; live provider verification requires live

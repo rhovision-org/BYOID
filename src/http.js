@@ -221,3 +221,13 @@ export class RateLimiter {
 export function clientIp(req) {
   return req.socket?.remoteAddress || 'unknown';
 }
+
+/** Apply a per-IP RateLimiter and throw the standard 429 HttpError with retry-after when exceeded. */
+export function rateLimit(limiter, req, label) {
+  const result = limiter.hit(clientIp(req));
+  if (!result.ok) {
+    throw new HttpError(429, 'rate-limited', `${label} rate limit reached; try again shortly`, {
+      retryAfter: result.retryAfter,
+    });
+  }
+}

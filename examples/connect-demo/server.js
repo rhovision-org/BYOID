@@ -6,7 +6,8 @@
 //    BYOID_URL/oauth/authorize with byoid_trust=<rating>.
 // 3. GET /callback validates state, exchanges the code at /oauth/token with
 //    the PKCE verifier, and verifies the returned ES256 ID token against
-//    /oauth/jwks.json (signature, iss, aud, exp, byoid_trust, byoid_factors).
+//    /oauth/jwks.json (signature with an exact kid match, iss, aud, exp,
+//    byoid_trust >= the requested minimum, byoid_factors).
 //
 // The client id / redirect URI here match config/oauth-clients.json in the
 // BYOID repository. Run with: npm run example:connect
@@ -128,7 +129,7 @@ function errorPage(message) {
   );
 }
 
-function resultPage(payload) {
+function resultPage(payload, requiredRating) {
   const expires = new Date(payload.exp * 1000).toISOString();
   const issued = new Date(payload.iat * 1000).toISOString();
   return page(
@@ -146,6 +147,7 @@ function resultPage(payload) {
       <dl>
         <dt>DID (sub)</dt><dd>${esc(payload.sub)}</dd>
         <dt>Trust rating (byoid_trust)</dt><dd>${esc(payload.byoid_trust)}</dd>
+        <dt>Requested minimum</dt><dd>${esc(requiredRating)}</dd>
         <dt>Factor count (byoid_factors)</dt><dd>${esc(payload.byoid_factors)}</dd>
         <dt>Issuer (iss)</dt><dd>${esc(payload.iss)}</dd>
         <dt>Audience (aud)</dt><dd>${esc(payload.aud)}</dd>
@@ -198,21 +200,24 @@ function handleStart(url, res) {
   redirect(res, `${BYOID_URL}/oauth/authorize?${params.toString()}`);
 }
 
-async function verifyIdToken(idToken) {
+async function verifyIdToken(idToken, { requiredRating = 0 } = {}) {
   const parts = String(idToken).split('.');
   if (parts.length !== 3) throw new Error('not a compact JWS');
   const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
   const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
   const signature = Buffer.from(parts[2], 'base64url');
   if (header.alg !== 'ES256') throw new Error('unexpected signing algorithm');
+  if (typeof header.kid !== 'string' || !header.kid) {
+    throw new Error('ID token header has no kid');
+  }
 
   const jwksResponse = await fetch(`${BYOID_URL}/oauth/jwks.json`);
   if (!jwksResponse.ok) throw new Error(`JWKS fetch failed (HTTP ${jwksResponse.status})`);
   const jwks = await jwksResponse.json();
   const keys = Array.isArray(jwks.keys) ? jwks.keys : [];
-  const jwk = header.kid ? keys.find((key) => key.kid === header.kid) : keys[0];
+  const jwk = keys.find((key) => key.kid === header.kid);
   if (!jwk || jwk.kty !== 'EC' || jwk.crv !== 'P-256') {
-    throw new Error('no matching P-256 JWK in /oauth/jwks.json');
+    throw new Error(`no matching P-256 JWK in /oauth/jwks.json for kid ${header.kid}`);
   }
   if (jwk.alg && jwk.alg !== 'ES256') throw new Error('JWK algorithm is not ES256');
   const publicKey = await crypto.subtle.importKey(
@@ -245,6 +250,12 @@ async function verifyIdToken(idToken) {
   }
   if (!Number.isInteger(payload.byoid_factors) || payload.byoid_factors < 0) {
     throw new Error('byoid_factors claim is missing or invalid');
+  }
+  const requested = Number.isInteger(requiredRating) ? requiredRating : 0;
+  if (payload.byoid_trust < requested) {
+    throw new Error(
+      `trust rating ${payload.byoid_trust} is below the requested minimum ${requested}`,
+    );
   }
   return payload;
 }
@@ -307,10 +318,10 @@ async function handleCallback(url, res) {
   }
 
   try {
-    const payload = await verifyIdToken(tokens.id_token);
-    sendHtml(res, 200, resultPage(payload));
+    const payload = await verifyIdToken(tokens.id_token, { requiredRating: record.trust });
+    sendHtml(res, 200, resultPage(payload, record.trust));
   } catch (error) {
-    sendHtml(res, 400, errorPage(`The ID token did not verify: ${error.message}`));
+    sendHtml(res, 400, errorPage(`The ID token was not accepted: ${error.message}`));
   }
 }
 

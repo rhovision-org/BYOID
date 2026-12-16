@@ -12,6 +12,7 @@ import {
   finalizeEvent,
   publicJwkOf,
   reduceEvents,
+  sha256B64url,
   signEs256,
   utf8,
 } from '../public/shared.js';
@@ -320,6 +321,64 @@ test('provider links count only with a matching anchored attestation', async () 
   assert.equal(withRogue.factorCount, 0);
   const rogueIgnored = withRogue.ignored.find((entry) => entry.provider === 'apple');
   assert.equal(rogueIgnored.reason, 'attestation-invalid');
+});
+
+test('links committing to mismatched attestations are ignored as attestation-mismatch', async () => {
+  const agent = await makeAgent();
+  const identity = await makeIdentity(agent);
+  const other = await makeIdentity(agent);
+
+  // Agent-signed attestation for another DID; identity's link commits to its hash.
+  const foreign = await agent.signAttestation(
+    { provider: 'github', subject: 'acct-1', demo: false },
+    other.did,
+  );
+  await addLinkRecord(identity, {
+    provider: 'github',
+    subjectHash: foreign.subjectHash,
+    attestationHash: foreign.attestationHash,
+  });
+
+  // Agent-signed attestation for this DID but a different provider than the link says.
+  const wrongProvider = await agent.signAttestation(
+    { provider: 'apple', subject: 'acct-2', demo: false },
+    identity.did,
+  );
+  await addLinkRecord(identity, {
+    provider: 'github',
+    subjectHash: wrongProvider.subjectHash,
+    attestationHash: wrongProvider.attestationHash,
+  });
+
+  // Provider matches, but the attestation commits to a different subject hash than the link.
+  const wrongSubject = await agent.signAttestation(
+    { provider: 'github', subject: 'acct-3', demo: false },
+    identity.did,
+  );
+  await addLinkRecord(identity, {
+    provider: 'github',
+    subjectHash: await sha256B64url('some-other-subject'),
+    attestationHash: wrongSubject.attestationHash,
+  });
+
+  const resolution = await reduceEvents(identity.did, identity.events);
+  assert.equal(resolution.links.length, 3);
+  const result = await evaluateTrust({
+    did: identity.did,
+    resolution,
+    agent,
+    attestations: [foreign.attestation, wrongProvider.attestation, wrongSubject.attestation],
+  });
+  assert.equal(result.factorCount, 0);
+  assert.equal(result.rating, 0);
+  assert.equal(result.factors.length, 0);
+  assert.equal(result.ignored.length, 3);
+  assert.deepEqual(
+    result.ignored.map((entry) => entry.reason),
+    ['attestation-mismatch', 'attestation-mismatch', 'attestation-mismatch'],
+  );
+  assert.equal(result.ignored.every((entry) => entry.demo === false), true);
+  assert.equal(result.ignored.every((entry) => entry.label.includes('not counted')), true);
 });
 
 test('a valid REV proof card adds one factor once', async () => {
