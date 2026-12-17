@@ -57,7 +57,12 @@ In the order they unlock the most choice and recovery:
    cap per provider, activity over time, stake behind the REV card.
 7. **Personhood and the REV grant**, given in steps as each milestone is
    reached ([#21](https://github.com/rhovision-org/BYOID/issues/21)).
-8. **MrE scoring** replaces the doubling ladder
+8. **Move to production** once the rating reaches 2 (4 points): the person
+   re-presents their evidence, a registered evaluator signs off on the
+   rating, and a sponsor pays for recording the DID on the production network,
+   so no one has to buy REV first. This is the gate for the REV grant
+   ([#30](https://github.com/rhovision-org/BYOID/issues/30), with #21).
+9. **MrE scoring** replaces the doubling ladder
    ([#11](https://github.com/rhovision-org/BYOID/issues/11)).
 
 ## [M1 Identity core](https://github.com/rhovision-org/BYOID/milestone/1)
@@ -90,6 +95,8 @@ Build trust between people and measure how much a claim can be relied on.
 - [#12](https://github.com/rhovision-org/BYOID/issues/12) Capability-based authorization for shared data
 - [#18](https://github.com/rhovision-org/BYOID/issues/18) BYOID as the trust measure for key-counted redundancy
 - [#21](https://github.com/rhovision-org/BYOID/issues/21) One-time REV grant for each verified identity
+- [#29](https://github.com/rhovision-org/BYOID/issues/29) Certify claims about a DID with pluggable certifiers (email first)
+- [#30](https://github.com/rhovision-org/BYOID/issues/30) Move an identity to production once its rating is high enough
 
 ## [M4 Assurance and usability](https://github.com/rhovision-org/BYOID/milestone/4)
 
