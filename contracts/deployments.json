@@ -2,12 +2,13 @@
   "https://playground.rhobot.net": {
     "url": "https://playground.rhobot.net",
     "contract": "byoid:rev:registry",
-    "status": "existing",
-    "deployId": null,
-    "blockNumber": null,
+    "status": "deployed",
+    "deployId": "3045022100a4605e3e27cd75bb5ad053eefe76d09e628aa8d4352459d2277b72b10ca1e29f0220196146f2d9e6893c15d071e66ac9d9959d79db951a20bdb8ef45c428f1205c72",
+    "blockNumber": 8,
     "networkId": "playground",
     "shardId": "/playground",
-    "checkedAt": "2026-11-08T17:33:50.899Z"
+    "checkedAt": "2026-12-17T16:55:05.698Z",
+    "error": null
   },
   "https://testnet.rhobot.net": {
     "url": "https://testnet.rhobot.net",
