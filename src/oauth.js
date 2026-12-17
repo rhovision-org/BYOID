@@ -26,36 +26,27 @@ import {
   pkceChallenge,
   randomBase64Url,
   safeEqual,
-  sha256B64url,
   unb64url,
   utf8,
   verifyEs256,
 } from './crypto.js';
-import { canonicalize, isDid, isRevAddress, publicJwkOf, verifyCredential } from '../public/shared.js';
+import { canonicalize, isDid, isRevAddress, publicJwkOf } from '../public/shared.js';
+import {
+  MAX_DISCLOSURES,
+  disclosureShapeError,
+  requestedFields,
+  shareEntry,
+  standardClaims,
+  verifyDisclosures,
+} from './disclosure.js';
 import { evaluateTrust, ratingLadder } from './trust.js';
 
 export const CONSENT_TTL_MS = 10 * 60 * 1000;
 export const CODE_TTL_MS = 120 * 1000;
 export const ID_TOKEN_TTL_SECONDS = 3600;
-export const SUPPORTED_SCOPES = Object.freeze(['openid']);
+export const SUPPORTED_SCOPES = Object.freeze(['openid', 'email', 'profile']);
 export const MAX_CONSENTS = 10_000;
 export const MAX_CODES = 10_000;
-export const MAX_SHARED_CREDENTIALS = 8;
-
-// Account fields a shared credential may disclose, mapped to ID-token names.
-const SHARED_ACCOUNT_FIELDS = Object.freeze([
-  ['handle', 'handle'],
-  ['email', 'email'],
-  ['name', 'name'],
-  ['emailVerified', 'email_verified'],
-  ['verifiedAt', 'verified_at'],
-]);
-
-/** The digest that binds one shared credential into the signed consent. */
-export async function credentialDigest(credential) {
-  return sha256B64url(canonicalize(credential));
-}
-
 const CONSENT_TYPE = 'byoid.oauth.consent';
 const CONSENT_VERSION = 2;
 
@@ -225,6 +216,10 @@ export function createOAuthProvider({
       'byoid_points',
       'byoid_self_declared_human',
       'byoid_accounts',
+      'email',
+      'email_verified',
+      'preferred_username',
+      'name',
     ],
     subject_types_supported: ['public'],
     byoid_trust: {
@@ -239,10 +234,11 @@ export function createOAuthProvider({
         'byoid_self_declared_human',
         'byoid_accounts',
       ],
-      shared_credentials: {
+      shared_details: {
         chosen_by: 'person',
-        default: 'none',
-        max: MAX_SHARED_CREDENTIALS,
+        default: 'what the scope requests, else nothing',
+        fields: { email: 'email scope', handle: 'profile scope', name: 'profile scope' },
+        max: MAX_DISCLOSURES,
         claim: 'byoid_accounts',
       },
       thresholds_apply_to: 'points',
@@ -316,9 +312,12 @@ export function createOAuthProvider({
     if (rawScope !== null && rawScope.trim() !== '') {
       const requested = rawScope.trim().split(/\s+/);
       if (requested.some((value) => !SUPPORTED_SCOPES.includes(value))) {
-        return fail('invalid_scope', 'only the openid scope is supported');
+        return fail('invalid_scope', 'supported scopes are openid, email and profile');
       }
-      scope = 'openid';
+      if (!requested.includes('openid')) {
+        return fail('invalid_scope', 'scope must include openid');
+      }
+      scope = SUPPORTED_SCOPES.filter((value) => requested.includes(value)).join(' ');
     }
 
     const rawTrust = readParam(params, 'byoid_trust');
@@ -450,6 +449,7 @@ export function createOAuthProvider({
       consentId,
       consent,
       optionalDeclaration: HUMAN_DECLARATION,
+      requestedDetails: requestedFields(request.scope),
       consentExpiresAt: new Date(nowMs + consentTtlMs).toISOString(),
     };
   }
@@ -481,18 +481,9 @@ export function createOAuthProvider({
       );
     }
 
-    const shared = body.credentials === undefined ? [] : body.credentials;
-    if (
-      !Array.isArray(shared) ||
-      shared.length > MAX_SHARED_CREDENTIALS ||
-      shared.some((credential) => !credential || typeof credential !== 'object' || Array.isArray(credential))
-    ) {
-      throw new HttpError(
-        400,
-        'invalid-credentials',
-        `credentials must be an array of at most ${MAX_SHARED_CREDENTIALS} credential objects`,
-      );
-    }
+    const disclosures = body.disclosures === undefined ? [] : body.disclosures;
+    const shapeError = disclosureShapeError(disclosures);
+    if (shapeError) throw new HttpError(400, 'invalid-disclosures', shapeError);
 
     const record = loadConsent(consentId);
     // Single use: consume synchronously before any await so two racing
@@ -522,13 +513,10 @@ export function createOAuthProvider({
     // With declared: true the signature must cover the consent plus the
     // declaration text, so the claim is only ever issued for a signed statement.
     const declared = body.declared === true;
-    // Shared credentials are bound by digest, so the signature covers exactly
-    // what the person chose to share. With nothing shared the signed object is
-    // the consent itself (plus the optional declaration).
-    const share = [];
-    for (const credential of shared) {
-      share.push({ id: typeof credential.id === 'string' ? credential.id : null, digest: await credentialDigest(credential) });
-    }
+    // The signature covers exactly the details the person chose to share
+    // (provider, account, field and value). With nothing shared the signed
+    // object is the consent itself (plus the optional declaration).
+    const share = disclosures.map(shareEntry);
     const signed = {
       ...record.consent,
       ...(declared ? { declaration: HUMAN_DECLARATION } : {}),
@@ -544,39 +532,20 @@ export function createOAuthProvider({
       );
     }
 
-    // Each shared credential must be issued by this DID and verify in full:
-    // DID-key signature, not revoked, agent attestation, anchored link, and
-    // every disclosed field matching its attested hash.
-    const accounts = [];
-    for (const credential of shared) {
-      if (credential.issuer !== record.consent.did) {
-        throw new HttpError(400, 'credential-invalid', 'a shared credential was issued by another DID');
-      }
-      const result = await verifyCredential({
-        credential,
+    let accounts;
+    try {
+      accounts = await verifyDisclosures({
+        did: record.consent.did,
+        disclosures,
         resolution,
-        agentPublicJwk: agent.publicJwk,
-        agentKid: agent.kid,
-        now: now(),
+        agent,
       });
-      if (!result.ok) {
-        throw new HttpError(
-          400,
-          'credential-invalid',
-          `a shared credential did not verify: ${result.errors[0] || 'unknown reason'}. Remove it or issue it again in the BYOID wallet.`,
-        );
-      }
-      const subjectAccounts = Array.isArray(credential.credentialSubject?.accounts)
-        ? credential.credentialSubject.accounts
-        : [credential.credentialSubject?.account];
-      for (const [index, account] of subjectAccounts.entries()) {
-        const entry = { provider: account.provider };
-        for (const [field, claim] of SHARED_ACCOUNT_FIELDS) {
-          if (account[field] !== undefined && account[field] !== null) entry[claim] = account[field];
-        }
-        if (result.claims[index]?.demo) entry.demo = true;
-        accounts.push(entry);
-      }
+    } catch (error) {
+      throw new HttpError(
+        400,
+        'disclosure-invalid',
+        `${error.message}. Untick it, or link that account again in the BYOID wallet.`,
+      );
     }
 
     if (record.rating < record.request.requiredRating) {
@@ -703,6 +672,7 @@ export function createOAuthProvider({
     // Only what the person ticked on the connect page, verified at approval.
     if (Array.isArray(record.accounts) && record.accounts.length) {
       claims.byoid_accounts = record.accounts;
+      Object.assign(claims, standardClaims(record.scope, record.accounts));
     }
     const idToken = await jwsSign(agent.privateJwk, agent.kid, claims);
     const accessToken = randomBase64Url(32);

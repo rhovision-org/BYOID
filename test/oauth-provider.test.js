@@ -20,7 +20,6 @@ import {
   loadClients,
   normalizeClients,
   HUMAN_DECLARATION,
-  credentialDigest,
 } from '../src/oauth.js';
 import { registerOAuthRoutes } from '../src/oauth-routes.js';
 import {
@@ -92,9 +91,17 @@ async function makeIdentity(agent) {
   return { pair, privateKey: pair.privateKey, publicJwk, did, events: [create], tick: 1, agent };
 }
 
-async function addLink(identity, { provider, subject, demo = false, handle = null }) {
+async function addLink(identity, { provider, subject, demo = false, handle = null, email = null, emailVerified = false, name = null }) {
   const signed = await identity.agent.signAttestation(
-    { provider, subject, demo, handle: handle || undefined },
+    {
+      provider,
+      subject,
+      demo,
+      handle: handle || undefined,
+      email: email || undefined,
+      emailVerified,
+      name: name || undefined,
+    },
     identity.did,
   );
   identity.tick += 1;
@@ -271,8 +278,8 @@ async function buildWallet(ctx, {
 } = {}) {
   const identity = await makeIdentity(ctx.agent);
   const links = [];
-  for (const [provider, subject, handle] of providers) {
-    links.push(await addLink(identity, { provider, subject, demo, handle }));
+  for (const [provider, subject, handle, extra = {}] of providers) {
+    links.push(await addLink(identity, { provider, subject, demo, handle, ...extra }));
   }
   const resolution = await reduceEvents(identity.did, identity.events);
   ctx.resolutions.set(identity.did, resolution);
@@ -308,34 +315,6 @@ async function assessWallet(ctx, wallet, options = {}) {
   const text = await res.text();
   assert.equal(res.status, 200, text);
   return { data: JSON.parse(text), body, verifier };
-}
-
-// A credential as the wallet issues it (public/app.js issueCredentialFromModal).
-async function makeCredential(wallet, link, { handle } = {}) {
-  const account = {
-    provider: link.provider,
-    subjectHash: link.subjectHash,
-    attestationHash: link.attestationHash,
-    attestation: link.attestation,
-  };
-  if (handle !== undefined) account.handle = handle;
-  const credential = {
-    '@context': ['https://www.w3.org/2018/credentials/v1', 'https://byoid.dev/context/v1'],
-    id: `urn:uuid:${crypto.randomUUID()}`,
-    type: ['VerifiableCredential', 'BYOIDAccountCredential'],
-    issuer: wallet.identity.did,
-    issuanceDate: new Date(BASE_TIME).toISOString(),
-    credentialSubject: { id: wallet.identity.did, accounts: [account] },
-  };
-  const signature = await signEs256(wallet.identity.privateKey, utf8(canonicalize(credential)));
-  credential.proof = {
-    type: 'JsonWebSignature2020',
-    created: new Date(BASE_TIME).toISOString(),
-    verificationMethod: `${wallet.identity.did}#key-1`,
-    proofPurpose: 'assertionMethod',
-    jws: b64url(signature),
-  };
-  return credential;
 }
 
 async function signConsent(wallet, consent) {
@@ -412,7 +391,7 @@ test('discovery document and JWKS have the required shape', async (t) => {
   assert.deepEqual(doc.grant_types_supported, ['authorization_code']);
   assert.deepEqual(doc.code_challenge_methods_supported, ['S256']);
   assert.deepEqual(doc.id_token_signing_alg_values_supported, ['ES256']);
-  assert.deepEqual(doc.scopes_supported, ['openid']);
+  assert.deepEqual(doc.scopes_supported, ['openid', 'email', 'profile']);
   assert.deepEqual(doc.token_endpoint_auth_methods_supported, ['none']);
   assert.deepEqual(doc.claims_supported, [
     'sub',
@@ -425,8 +404,12 @@ test('discovery document and JWKS have the required shape', async (t) => {
     'byoid_points',
     'byoid_self_declared_human',
     'byoid_accounts',
+    'email',
+    'email_verified',
+    'preferred_username',
+    'name',
   ]);
-  assert.equal(doc.byoid_trust.shared_credentials.default, 'none');
+  assert.equal(doc.byoid_trust.shared_details.claim, 'byoid_accounts');
   assert.equal(doc.byoid_trust.optional_declaration.text, HUMAN_DECLARATION);
   assert.equal(doc.byoid_trust.optional_declaration.verified, false);
   assert.equal(doc.byoid_trust.optional_declaration.points, 0);
@@ -497,7 +480,8 @@ test('authorize serves the external-script connect page for a valid request', as
   assert.match(js, /signEs256/);
   assert.match(js, /canonicalize\(signed\)/);
   assert.match(js, /declaration: state\.data\.optionalDeclaration/);
-  assert.match(js, /digest: await sha256B64url\(canonicalize\(credential\)\)/);
+  assert.match(js, /\.\.\.\(share\.length \? \{ share \} : \{\}\)/);
+  assert.match(js, /signature, declared, disclosures/);
 
   const sharedRes = await fetch(`${ctx.app.baseUrl}/shared.js`);
   assert.equal(sharedRes.status, 200);
@@ -559,8 +543,10 @@ test('authorize refuses a missing state or an unsupported scope', async (t) => {
   t.after(() => ctx.app.close());
   const noState = makeAuthorizeParams({ state: undefined });
   await expectAuthorizeRefused(ctx, noState.params, /state is required/);
-  const badScope = makeAuthorizeParams({ scope: 'openid profile' });
+  const badScope = makeAuthorizeParams({ scope: 'openid address' });
   await expectAuthorizeRefused(ctx, badScope.params, /invalid_scope/);
+  const noOpenid = makeAuthorizeParams({ scope: 'email' });
+  await expectAuthorizeRefused(ctx, noOpenid.params, /invalid_scope/);
 });
 
 test('assess returns the server-computed rating, counted factors and a signable consent', async (t) => {
@@ -785,25 +771,36 @@ test('the human declaration is optional, signed when made, and reported as self-
   assert.equal(verified.payload.byoid_points, 3);
 });
 
-test('the person chooses which credentials to share; only those fields reach the ID token', async (t) => {
+test('the person picks each detail to share, each email separately; only those reach the ID token', async (t) => {
   const ctx = await setup();
   t.after(() => ctx.app.close());
-  const wallet = await buildWallet(ctx, { providers: [['google', 'acct-1', 'alice'], ['github', 'acct-2']] });
-  const withHandle = await makeCredential(wallet, wallet.links[0], { handle: 'alice' });
-  const bare = await makeCredential(wallet, wallet.links[1]);
+  const wallet = await buildWallet(ctx, {
+    providers: [
+      ['google', 'acct-1', 'alice', { email: 'alice@gmail.example', emailVerified: true, name: 'Alice A' }],
+      ['github', 'acct-2', 'alice-gh', { email: 'alice@work.example', emailVerified: true }],
+      ['facebook', 'acct-3', 'alice.fb', { email: 'alice@fb.example', emailVerified: false }],
+    ],
+  });
+  const [google, github, facebook] = wallet.links;
+  const disclose = (link, field, value) => ({
+    provider: link.provider,
+    subjectHash: link.subjectHash,
+    attestation: link.attestation,
+    attestationHash: link.attestationHash,
+    field,
+    value,
+  });
 
-  const approveWith = async (credentials, { share, tamper } = {}) => {
-    const assessed = await assessWallet(ctx, wallet, { overrides: { byoid_trust: '1' } });
-    const digests = share ?? await Promise.all(
-      credentials.map(async (credential) => ({ id: credential.id, digest: await credentialDigest(credential) })),
-    );
-    const signed = digests.length ? { ...assessed.data.consent, share: digests } : assessed.data.consent;
+  const approveWith = async (disclosures, { scope = 'openid', signedShare, sent } = {}) => {
+    const assessed = await assessWallet(ctx, wallet, { overrides: { byoid_trust: '1', scope } });
+    const share = signedShare ?? disclosures.map(({ provider, subjectHash, field, value }) => ({ provider, subjectHash, field, value }));
+    const signed = share.length ? { ...assessed.data.consent, share } : assessed.data.consent;
     const res = await postJson(ctx.app.baseUrl, '/api/oauth/approve', {
       consentId: assessed.data.consentId,
       signature: await signConsent(wallet, signed),
-      credentials: tamper ? tamper(credentials) : credentials,
+      disclosures: sent ?? disclosures,
     });
-    return { res, verifier: assessed.verifier };
+    return { res, verifier: assessed.verifier, assessed: assessed.data };
   };
   const idTokenFor = async ({ res, verifier }) => {
     const text = await res.text();
@@ -817,33 +814,67 @@ test('the person chooses which credentials to share; only those fields reach the
       code_verifier: verifier,
     });
     assert.equal(token.status, 200, JSON.stringify(token.body));
-    return (await jwsVerify(ctx.agent.publicJwk, token.body.id_token)).payload;
+    return { payload: (await jwsVerify(ctx.agent.publicJwk, token.body.id_token)).payload, body: token.body };
   };
 
-  // Nothing chosen: no account claim at all.
+  // Nothing chosen: no account or standard claims.
   const none = await idTokenFor(await approveWith([]));
-  assert.equal('byoid_accounts' in none, false);
+  assert.equal('byoid_accounts' in none.payload, false);
+  assert.equal('email' in none.payload, false);
 
-  // Two chosen: the handle that was disclosed, and a provider with nothing else.
-  const both = await idTokenFor(await approveWith([withHandle, bare]));
-  assert.deepEqual(both.byoid_accounts, [{ provider: 'google', handle: 'alice' }, { provider: 'github' }]);
+  // The scope tells the page what the app asked for.
+  const asked = await approveWith([], { scope: 'openid email profile' });
+  assert.deepEqual(asked.assessed.requestedDetails, ['email', 'handle', 'name']);
+  const askedToken = await idTokenFor(asked);
+  assert.equal(askedToken.body.scope, 'openid email profile');
 
-  // A credential swapped after signing is refused: the signature binds the digests.
-  let attempt = await approveWith([withHandle], { tamper: () => [bare] });
+  // Two emails from two logins are separate choices; the unverified one says so.
+  const two = await idTokenFor(await approveWith(
+    [
+      disclose(facebook, 'email', 'alice@fb.example'),
+      disclose(github, 'email', 'alice@work.example'),
+      disclose(google, 'handle', 'alice'),
+    ],
+    { scope: 'openid email profile' },
+  ));
+  assert.deepEqual(two.payload.byoid_accounts, [
+    { provider: 'facebook', email: 'alice@fb.example', email_verified: false },
+    { provider: 'github', email: 'alice@work.example', email_verified: true },
+    { provider: 'google', handle: 'alice' },
+  ]);
+  // The standard email claim prefers a verified address.
+  assert.equal(two.payload.email, 'alice@work.example');
+  assert.equal(two.payload.email_verified, true);
+  assert.equal(two.payload.preferred_username, 'alice');
+  assert.equal('name' in two.payload, false);
+
+  // A detail swapped after signing is refused.
+  let attempt = await approveWith([disclose(google, 'email', 'alice@gmail.example')], {
+    sent: [disclose(github, 'email', 'alice@work.example')],
+  });
   assert.equal(attempt.res.status, 400);
   assert.equal((await attempt.res.json()).error.code, 'invalid-signature');
 
-  // A disclosed field that does not match its attestation is refused.
-  const forged = await makeCredential(wallet, wallet.links[0], { handle: 'mallory' });
-  attempt = await approveWith([forged]);
+  // A value the provider did not report is refused.
+  attempt = await approveWith([disclose(google, 'email', 'mallory@evil.example')]);
   assert.equal(attempt.res.status, 400);
-  assert.equal((await attempt.res.json()).error.code, 'credential-invalid');
+  assert.equal((await attempt.res.json()).error.code, 'disclosure-invalid');
 
-  // Another DID's credential is refused.
+  // Another DID's account is refused.
   const other = await buildWallet(ctx, { providers: [['google', 'acct-9', 'bob']], withRev: false });
-  attempt = await approveWith([await makeCredential(other, other.links[0], { handle: 'bob' })]);
+  attempt = await approveWith([disclose(other.links[0], 'handle', 'bob')]);
   assert.equal(attempt.res.status, 400);
-  assert.equal((await attempt.res.json()).error.code, 'credential-invalid');
+  assert.equal((await attempt.res.json()).error.code, 'disclosure-invalid');
+
+  // Malformed disclosures are refused before the consent is touched.
+  const assessed = await assessWallet(ctx, wallet);
+  const res = await postJson(ctx.app.baseUrl, '/api/oauth/approve', {
+    consentId: assessed.data.consentId,
+    signature: 'x',
+    disclosures: [{ field: 'password', value: 'x' }],
+  });
+  assert.equal(res.status, 400);
+  assert.equal((await res.json()).error.code, 'invalid-disclosures');
 });
 
 test('approve refuses when the DID does not meet the required trust rating', async (t) => {

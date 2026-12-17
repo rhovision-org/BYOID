@@ -48,6 +48,7 @@ thresholds are a rule of thumb until the shared MrE scorer replaces them
 | Recovery set up (guardians or a safe key) | Planned | 1 | The identity can outlive one device | Yes | [#3](https://github.com/rhovision-org/BYOID/issues/3), [#23](https://github.com/rhovision-org/BYOID/issues/23) |
 | Vouched for by people who know you | Planned | Weighted by the vouchers' own standing, capped | Other people stake their standing on you | Vouchers can be guardians | [#9](https://github.com/rhovision-org/BYOID/issues/9) |
 | Credential from an issuer (over 21, member of, employee of) | Planned | Set per issuer | A third party checked a fact | No | [#6](https://github.com/rhovision-org/BYOID/issues/6) |
+| Certified email (separate certifier service) | Planned | 1, unless a counted login already provides that address | Control of a mailbox | Planned: a recovery contact | [#29](https://github.com/rhovision-org/BYOID/issues/29) |
 | Domain or website ownership | Planned | 1 | Control of a DNS name | No | [#24](https://github.com/rhovision-org/BYOID/issues/24) |
 | "I am human" declaration (optional) | Live (Connect) | 0 | A self-declared, signed statement, not a proof | No | PR #27 |
 
@@ -121,6 +122,35 @@ vouching from trusted keys plus a personhood nullifier
 [#21](https://github.com/rhovision-org/BYOID/issues/21)). As proposed in #21,
 completing personhood can be rewarded with REV in steps, one for each
 milestone reached.
+
+## Email certification
+
+Today an email reaches an app only as part of a provider login (Google,
+GitHub and so on), and only if that provider marked it verified. People also
+need to prove an address no provider vouches for, such as a work email. That
+is planned as a **separate, pluggable email certifier**, not part of core
+BYOID:
+
+- **Its own small service**, with its own key and its own DID. Core BYOID gets
+  no mail credentials, no outbound mail and no address book.
+- **Flow.** The wallet sends `{ did, email }`; the certifier mails a one-time
+  code; the wallet returns the code with a DID-key signature over
+  `{ did, email, nonce }`; the certifier returns a signed attestation in the
+  same shape as a provider link (provider `email`, hashes only,
+  `emailVerified: true`). The wallet anchors it as a link, and from then on it
+  is shared and checked exactly like a login's email: one checkbox per address.
+- **Stateless.** The certifier keeps only what rate limiting needs (a hash of
+  the address, briefly), never a log of addresses.
+- **Anyone can run one.** Apps and BYOID's trust rating decide which
+  certifier keys they accept. BYOID would run one default instance. Sending
+  mail still means trusting a mail-delivery company with the address in
+  transit; that is the trade-off, and it is why the certifier is separate.
+- **Worth 1 point** for a certified address no counted login already
+  provides, so the same address does not count twice.
+- **Later:** a DKIM-based mail proof (as zkEmail does) needs no certifier at
+  all, at the cost of a slower, harder flow; a possible extra factor.
+
+Planned in [#29](https://github.com/rhovision-org/BYOID/issues/29).
 
 ## Recovery
 
