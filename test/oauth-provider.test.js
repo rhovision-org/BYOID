@@ -19,6 +19,7 @@ import {
   createOAuthProvider,
   loadClients,
   normalizeClients,
+  HUMAN_DECLARATION,
 } from '../src/oauth.js';
 import { registerOAuthRoutes } from '../src/oauth-routes.js';
 import {
@@ -384,7 +385,18 @@ test('discovery document and JWKS have the required shape', async (t) => {
   assert.deepEqual(doc.id_token_signing_alg_values_supported, ['ES256']);
   assert.deepEqual(doc.scopes_supported, ['openid']);
   assert.deepEqual(doc.token_endpoint_auth_methods_supported, ['none']);
-  assert.deepEqual(doc.claims_supported, ['sub', 'iss', 'aud', 'exp', 'iat', 'byoid_trust', 'byoid_factors']);
+  assert.deepEqual(doc.claims_supported, [
+    'sub',
+    'iss',
+    'aud',
+    'exp',
+    'iat',
+    'byoid_trust',
+    'byoid_factors',
+    'byoid_points',
+    'byoid_human_declared',
+  ]);
+  assert.equal(doc.byoid_trust.human_declaration, HUMAN_DECLARATION);
   assert.equal(doc.byoid_trust.authorize_parameter, 'byoid_trust');
   assert.deepEqual(doc.byoid_trust.thresholds, [2, 4, 8, 16]);
   assert.equal(doc.byoid_trust.demo_links_count, false);
@@ -695,6 +707,26 @@ test('approve refuses a signature from the wrong key or over a tampered consent'
   assert.equal(typeof redirect.searchParams.get('code'), 'string');
 });
 
+test('the consent carries the human declaration and approval must sign it', async (t) => {
+  const ctx = await setup();
+  t.after(() => ctx.app.close());
+  const wallet = await buildWallet(ctx);
+
+  const first = await assessWallet(ctx, wallet, { overrides: { byoid_trust: '1' } });
+  assert.equal(first.data.consent.declaration, HUMAN_DECLARATION);
+  assert.equal(first.data.consent.v, 2);
+
+  // Signing the consent with the declaration left out does not approve.
+  const { declaration, ...withoutDeclaration } = first.data.consent;
+  assert.ok(declaration);
+  const res = await postJson(ctx.app.baseUrl, '/api/oauth/approve', {
+    consentId: first.data.consentId,
+    signature: await signConsent(wallet, withoutDeclaration),
+  });
+  assert.equal(res.status, 400);
+  assert.equal((await res.json()).error.code, 'invalid-signature');
+});
+
 test('approve refuses when the DID does not meet the required trust rating', async (t) => {
   const ctx = await setup();
   t.after(() => ctx.app.close());
@@ -945,6 +977,8 @@ test('the full code flow returns an ES256 ID token with the DID and trust rating
     exp: issuedAt + 3600,
     byoid_trust: 1,
     byoid_factors: 3,
+    byoid_points: 3,
+    byoid_human_declared: true,
   });
 
   // The sample relying app verifies with the JWK served at /oauth/jwks.json.

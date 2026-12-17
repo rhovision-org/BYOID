@@ -83,9 +83,12 @@ async function addLinkRecord(identity, { provider, subjectHash, attestationHash 
   return event;
 }
 
-async function addLink(identity, { provider, subject, demo = false, handle = null, agent = identity.agent }) {
+async function addLink(
+  identity,
+  { provider, subject, demo = false, handle = null, agent = identity.agent, profile = {} },
+) {
   const signed = await agent.signAttestation(
-    { provider, subject, demo, handle: handle || undefined },
+    { provider, subject, demo, handle: handle || undefined, ...profile },
     identity.did,
   );
   const event = await addLinkRecord(identity, {
@@ -511,7 +514,7 @@ test('guidance reports the next threshold, factors needed and the app requiremen
   assert.equal(result.guidance.nextThreshold, 4);
   assert.equal(result.guidance.factorsNeeded, 2);
   assert.equal(result.guidance.factorsNeededForRequirement, 2);
-  assert.ok(result.guidance.suggestions.some((line) => /Add 2 more factors to reach rating 2/.test(line)));
+  assert.ok(result.guidance.suggestions.some((line) => /Add 2 more points to reach rating 2/.test(line)));
   assert.ok(result.guidance.suggestions.some((line) => /requires rating 2/.test(line)));
   assert.ok(result.guidance.suggestions.some((line) => /REV proof card/.test(line)));
 
@@ -524,4 +527,71 @@ test('guidance reports the next threshold, factors needed and the app requiremen
   });
   assert.equal(met.guidance.requirementMet, true);
   assert.equal(met.guidance.factorsNeededForRequirement, 0);
+});
+
+test('factor value: new accounts wait, established active accounts are worth 2', async () => {
+  const agent = await makeAgent();
+  const identity = await makeIdentity(agent);
+  const nowMs = Date.parse('2026-12-17T12:00:00.000Z');
+  const fresh = await addLink(identity, {
+    provider: 'github',
+    subject: 'fresh',
+    profile: { accountCreatedAt: '2026-12-01T00:00:00Z', publicRepos: 0, followers: 0 },
+  });
+  const veteran = await addLink(identity, {
+    provider: 'github',
+    subject: 'veteran',
+    profile: { accountCreatedAt: '2012-03-14T08:00:00Z', publicRepos: 40, followers: 12 },
+  });
+  const quiet = await addLink(identity, {
+    provider: 'github',
+    subject: 'quiet',
+    profile: { accountCreatedAt: '2015-06-01T00:00:00Z', publicRepos: 1, followers: 0 },
+  });
+  const google = await addLink(identity, { provider: 'google', subject: 'g' });
+  const resolution = await reduceEvents(identity.did, identity.events);
+  const attestations = [fresh, veteran, quiet, google].map((link) => link.attestation);
+
+  const result = await evaluateTrust({ did: identity.did, resolution, agent, attestations, nowMs });
+  assert.equal(result.factorCount, 3);
+  assert.equal(result.factorValue, 4);
+  assert.equal(result.rating, 2);
+  const byHash = Object.fromEntries(result.factors.map((f) => [f.subjectHash, f]));
+  assert.equal(byHash[veteran.subjectHash].value, 2);
+  assert.equal(byHash[veteran.subjectHash].accountCreatedMonth, '2012-03');
+  assert.equal(byHash[quiet.subjectHash].value, 1);
+  assert.equal(byHash[google.subjectHash].value, 1);
+  const waiting = result.ignored.find((entry) => entry.subjectHash === fresh.subjectHash);
+  assert.equal(waiting.reason, 'account-too-new');
+  assert.ok(result.guidance.suggestions.some((line) => /under 30 days old/.test(line)));
+  assert.ok(result.guidance.options.some((option) => option.id === 'provider' && option.available));
+
+  // The same attestation counts once the account is old enough.
+  const later = await evaluateTrust({
+    did: identity.did,
+    resolution,
+    agent,
+    attestations,
+    nowMs: Date.parse('2027-02-15T00:00:00.000Z'),
+  });
+  assert.equal(later.factorCount, 4);
+  assert.equal(later.factorValue, 5);
+});
+
+test('factor value helpers keep signals coarse and age conservatively', async () => {
+  const { accountSignals, minimumAgeDays, providerFactorValue } = await import('../src/factor-value.js');
+  assert.deepEqual(
+    accountSignals({ accountCreatedAt: '2012-03-14T08:00:00Z', publicRepos: 3, followers: 9 }),
+    { accountCreatedMonth: '2012-03', accountActivity: 'active' },
+  );
+  assert.deepEqual(accountSignals({}), { accountCreatedMonth: null, accountActivity: null });
+  assert.deepEqual(accountSignals({ publicRepos: 0, followers: 0 }).accountActivity, 'none');
+  // Measured from the end of the creation month, so a December 2026 account is 0+ days old on Jan 1.
+  assert.equal(minimumAgeDays('2026-12', Date.parse('2027-01-01T00:00:00Z')), 0);
+  assert.equal(minimumAgeDays('bogus', Date.now()), null);
+  assert.equal(providerFactorValue({}, Date.now()).value, 1);
+  assert.equal(
+    providerFactorValue({ accountCreatedMonth: '2010-01', accountActivity: 'some' }, Date.now()).value,
+    1,
+  );
 });

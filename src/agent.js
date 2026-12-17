@@ -24,6 +24,7 @@ import {
   providerSubjectHash,
   publicJwkOf,
 } from '../public/shared.js';
+import { accountSignals } from './factor-value.js';
 
 export class Agent {
   constructor({ key, client = null, agentName = 'byoid:agent:key', enabled = true }) {
@@ -76,6 +77,9 @@ export class Agent {
       emailVerified: Boolean(profile.emailVerified),
       nameHash: profile.name ? await hashField('name', profile.name) : null,
       avatarHash: profile.avatarUrl ? await hashField('avatarUrl', profile.avatarUrl) : null,
+      // Coarse signals only (creation month, activity bucket); null when the
+      // provider does not report them.
+      ...accountSignals(profile),
       demo: Boolean(profile.demo),
     };
     const attestation = await jwsSign(this.privateJwk, this.kid, payload);
