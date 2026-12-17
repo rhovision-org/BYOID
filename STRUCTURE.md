@@ -3,6 +3,7 @@
 ```
 BYOID/
 ├── README.md
+├── LICENSE               # Apache-2.0
 ├── ROADMAP.md            # milestone-linked roadmap
 ├── DECISIONS.md          # BYOID decision log
 ├── .env.example          # optional live OAuth / rholo settings
@@ -13,6 +14,8 @@ BYOID/
 │   ├── architecture.md
 │   ├── contracts.md      # Rholang contract plan and FreeTrust extension point
 │   ├── did-method.md
+│   ├── factors.md        # rules: factors, points, ladder, human declaration, recovery
+│   ├── notary.md         # notary receipt, finality and time spec (draft, #22)
 │   ├── oauth.md          # Google/GitHub/Facebook/Apple live setup
 │   ├── oauth-provider.md # Connect with BYOID: OAuth/OIDC provider, trust rating
 │   ├── rev-proofs.md     # REV proof card format and lookup
@@ -33,6 +36,7 @@ BYOID/
 ├── src/                  # Node server, rholo client, OAuth adapters
 │   ├── oauth.js          # OAuth/OIDC provider: clients, consents, codes, tokens
 │   ├── oauth-routes.js   # HTTP routes for discovery, JWKS, authorize, assess/token
+│   ├── factor-value.js   # what a factor is worth (account age, activity)
 │   └── trust.js          # server-computed trust rating and factor rules
 ├── test/                 # node:test unit tests
 │   ├── trust.test.js     # rating ladder, factor rules, demo/REV evidence
