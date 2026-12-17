@@ -7,6 +7,7 @@ records BYOID's own.
 
 | Date | Decision | Why | Where |
 | --- | --- | --- | --- |
+| 2026-12-17 | When signing in with BYOID, the person ticks which credentials to share beyond the DID; nothing is shared by default, and the signature binds exactly what was ticked | The person, not the app, decides what an app learns, and a credential can't be swapped after approval | [docs/oauth-provider.md](docs/oauth-provider.md) |
 | 2026-12-17 | License BYOID under Apache-2.0 | A permissive license with a patent grant lets outside contributors and adopters join | [LICENSE](LICENSE), [#5](https://github.com/rhovision-org/BYOID/issues/5) |
 | 2026-12-17 | Factors are added one at a time, any kind counts toward one ladder, and every rating is shown with all the ways to reach the next | Maximise choice: no provider or community is a gatekeeper, and a person always knows their next step | [docs/factors.md](docs/factors.md) |
 | 2026-12-17 | The ladder counts points: an account under 30 days old is worth 0 until it ages, an established active account is worth 2, others 1 | A factor that took years to build is harder to fake than one made today; a rule of thumb until MrE scoring | [src/factor-value.js](src/factor-value.js), [#11](https://github.com/rhovision-org/BYOID/issues/11) |

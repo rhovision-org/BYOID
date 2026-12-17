@@ -151,6 +151,11 @@ function resultPage(payload, requiredRating) {
         <dt>Factor count (byoid_factors)</dt><dd>${esc(payload.byoid_factors)}</dd>
         <dt>Points (byoid_points)</dt><dd>${esc(payload.byoid_points ?? payload.byoid_factors)}</dd>
         <dt>Self-declared human, unverified (byoid_self_declared_human)</dt><dd>${esc(payload.byoid_self_declared_human === true ? 'yes' : 'not declared')}</dd>
+        <dt>Accounts the person chose to share (byoid_accounts)</dt><dd>${
+          Array.isArray(payload.byoid_accounts) && payload.byoid_accounts.length
+            ? payload.byoid_accounts.map((account) => esc(Object.entries(account).map(([k, v]) => `${k}: ${v}`).join(', '))).join('<br>')
+            : 'none shared'
+        }</dd>
         <dt>Issuer (iss)</dt><dd>${esc(payload.iss)}</dd>
         <dt>Audience (aud)</dt><dd>${esc(payload.aud)}</dd>
         <dt>Issued (iat)</dt><dd>${esc(issued)}</dd>

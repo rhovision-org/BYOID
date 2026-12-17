@@ -7,7 +7,7 @@
 // server-computed trust rating, and signs the server-issued consent object with
 // the DID key before POST /api/oauth/approve. No inline script runs.
 
-import { b64url, canonicalize, isDid, isRevAddress, signEs256, utf8 } from '/shared.js';
+import { b64url, canonicalize, isDid, isRevAddress, sha256B64url, signEs256, utf8 } from '/shared.js';
 
 const WALLET_KEY = 'byoid.wallet.v1';
 const DB_NAME = 'byoid-poc';
@@ -26,7 +26,54 @@ const state = {
   busy: false,
   redirectTo: null,
   declared: false,
+  shared: new Set(),
 };
+
+const MAX_SHARED = 8;
+const FIELD_LABELS = [
+  ['handle', 'handle'],
+  ['email', 'email'],
+  ['name', 'name'],
+  ['emailVerified', 'email verified'],
+  ['verifiedAt', 'linked on'],
+];
+
+/** Credentials in this wallet that the person can choose to share. */
+function shareableCredentials() {
+  const records = Array.isArray(state.wallet?.credentials) ? state.wallet.credentials : [];
+  return records.filter((record) => record?.credential?.issuer === state.wallet.did
+    && !record.revokedAt && !record.revokedOnChain);
+}
+
+function accountsOf(credential) {
+  const subject = credential?.credentialSubject || {};
+  if (Array.isArray(subject.accounts)) return subject.accounts;
+  return subject.account ? [subject.account] : [];
+}
+
+function describeAccount(account) {
+  const shown = FIELD_LABELS
+    .filter(([field]) => account[field] !== undefined && account[field] !== null)
+    .map(([field, label]) => `${label}: ${esc(String(account[field]))}`);
+  return `<strong>${esc(account.provider)}</strong>${shown.length ? ` · ${shown.join(' · ')}` : ' · account only, no other details'}`;
+}
+
+function renderShareChoices() {
+  const records = shareableCredentials();
+  if (!records.length) {
+    return `<p class="small muted">You have no credentials to share. Apps receive only your DID and rating. To share an account handle or email, issue a credential in the <a href="/" target="_blank" rel="noopener">BYOID wallet</a>, then re-check.</p>`;
+  }
+  const items = records.map((record) => {
+    const checked = state.shared.has(record.id);
+    const disabled = state.busy || (!checked && state.shared.size >= MAX_SHARED);
+    const lines = accountsOf(record.credential).map(describeAccount).join('<br>');
+    return `<li><label style="display:flex;gap:8px;align-items:flex-start">
+      <input type="checkbox" data-action="share" data-id="${esc(record.id)}" ${checked ? 'checked' : ''} ${disabled ? 'disabled' : ''} />
+      <span>${lines}${record.demo ? ' <span class="badge badge-warn">demo</span>' : ''}</span>
+    </label></li>`;
+  }).join('');
+  return `<p class="small muted">Nothing is shared unless you tick it. The app receives exactly the details shown, checked by BYOID against your anchored links.</p><ul class="factor-list">${items}</ul>`;
+}
 
 function esc(value) {
   return String(value ?? '').replace(/[&<>"']/g, (ch) => ({
@@ -306,7 +353,7 @@ function renderAssessment() {
           </div>
           <p class="card-lede">
             Approving shares your DID, trust rating and factor count with this app in a signed ID
-            token. Your private key never leaves this browser; only a signature over the consent
+            token, plus only the credentials you tick below. Your private key never leaves this browser; only a signature over the consent
             is sent to BYOID.
           </p>
           <div class="trust-now">
@@ -320,13 +367,19 @@ function renderAssessment() {
               <li>Trust rating: <strong>${esc(data.rating)} / 4</strong> (server-computed)</li>
               <li>Factor count and points: <strong>${esc(data.factorCount)}</strong> factor(s), <strong>${esc(data.factorValue ?? data.factorCount)}</strong> point(s)</li>
               ${state.declared ? '<li>That you declared yourself human (self-declared, unverified)</li>' : ''}
-              <li>Nothing else: no handles, emails, provider tokens or factor details</li>
+              ${state.shared.size
+                ? `<li>The ${state.shared.size} credential(s) you ticked under <strong>Choose what to share</strong></li>`
+                : '<li>Nothing else: no handles, emails, provider tokens or factor details unless you tick a credential below</li>'}
             </ul>
           </div>
           ${keyCallout}
           ${anchoredCallout}
           ${requirementCallout}
           ${actionError}
+          <div class="info-box">
+            <h4>Choose what to share</h4>
+            ${renderShareChoices()}
+          </div>
           ${declarationBox}
           <div class="card-actions connect-actions">
             <button class="btn btn-accent" type="button" data-action="approve" ${approveDisabled ? 'disabled' : ''}>${approveLabel}</button>
@@ -395,15 +448,25 @@ async function approve() {
   render();
   try {
     const declared = Boolean(state.declared && state.data.optionalDeclaration);
-    const signed = declared
-      ? { ...state.data.consent, declaration: state.data.optionalDeclaration }
-      : state.data.consent;
+    const credentials = shareableCredentials()
+      .filter((record) => state.shared.has(record.id))
+      .map((record) => record.credential);
+    const share = [];
+    for (const credential of credentials) {
+      share.push({ id: credential.id ?? null, digest: await sha256B64url(canonicalize(credential)) });
+    }
+    const signed = {
+      ...(declared
+        ? { ...state.data.consent, declaration: state.data.optionalDeclaration }
+        : state.data.consent),
+      ...(share.length ? { share } : {}),
+    };
     const bytes = utf8(canonicalize(signed));
     const signature = b64url(await signEs256(state.privateKey, bytes));
     const response = await fetch('/api/oauth/approve', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ consentId: state.data.consentId, signature, declared }),
+      body: JSON.stringify({ consentId: state.data.consentId, signature, declared, credentials }),
     });
     const result = await response.json().catch(() => null);
     if (!response.ok) {
@@ -466,6 +529,11 @@ root.addEventListener('click', async (event) => {
     await approve();
   } else if (action === 'deny') {
     await deny();
+  } else if (action === 'share') {
+    const id = target.dataset.id;
+    if (target.checked) state.shared.add(id);
+    else state.shared.delete(id);
+    render();
   } else if (action === 'declare') {
     state.declared = Boolean(target.checked);
     render();

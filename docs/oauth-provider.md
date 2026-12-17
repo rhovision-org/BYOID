@@ -138,7 +138,7 @@ Discovery is `issuer = PUBLIC_URL` and endpoints are under `PUBLIC_URL`.
 ["authorization_code"]`, `code_challenge_methods_supported: ["S256"]`,
 `id_token_signing_alg_values_supported: ["ES256"]`, `scopes_supported:
 ["openid"]`, `token_endpoint_auth_methods_supported: ["none"]`,
-`claims_supported: ["sub","iss","aud","exp","iat","byoid_trust","byoid_factors","byoid_points","byoid_self_declared_human"]`. A
+`claims_supported: ["sub","iss","aud","exp","iat","byoid_trust","byoid_factors","byoid_points","byoid_self_declared_human","byoid_accounts"]`. A
 `byoid_trust` extension object documents the `byoid_trust` minimum-rating
 parameter (0–4) and the 2/4/8/16 thresholds.
 
@@ -175,7 +175,8 @@ runs under the existing CSP (`script-src 'self'`, no inline script). It:
 - says so and links to BYOID home when no wallet is present;
 - calls `POST /api/oauth/assess` with the authorize request plus `did`,
   `attestations` and `revAddress`;
-- shows the app name, what is shared (DID, trust rating and factor count),
+- shows the app name, what is shared (DID, trust rating and factor count,
+  plus any credentials the person ticks under "Choose what to share"),
   the rating ladder and current rating, counted factors, ignored demo links
   labelled "demo, not counted", guidance/what is missing, a re-check action,
   and an "Open BYOID wallet to add a factor" link;
@@ -219,6 +220,28 @@ the signature over exactly that object, and the ID token then carries
 `byoid_self_declared_human: true`. It is self-declared and unverified (a script
 holding the key can sign it too) and adds no points. See
 [factors.md](factors.md#the-i-am-human-declaration).
+
+**Choosing what to share.** Beyond the DID and rating, the person decides what
+the app learns. The connect page lists the credentials in the wallet (issued
+from the wallet's Credentials tab, each disclosing only the fields the person
+picked when issuing it) with checkboxes that start unticked. For each ticked
+credential the page adds `{ id, digest }` to a `share` array, where `digest` is
+`sha256(canonicalize(credential))`, signs `{ ...consent, share }` (plus the
+declaration if ticked), and posts the credentials with the signature. The
+server:
+
+- recomputes the digests, so a credential swapped after signing fails the
+  signature check;
+- requires each credential to be issued by the consent's DID and to pass
+  `verifyCredential` in full (DID-key signature, not revoked, agent
+  attestation, anchored link, every disclosed field matching its attested
+  hash), otherwise it refuses with `credential-invalid`;
+- puts only the disclosed fields into the ID token's `byoid_accounts` claim,
+  for example `[{ "provider": "google", "handle": "alice" }, { "provider": "github" }]`,
+  with `demo: true` on demo accounts. With nothing ticked the claim is absent.
+
+At most 8 credentials can be shared per approval. Apps cannot yet ask for
+specific credentials; the choice is the person's alone.
 
 The server verifies the signature against the DID's resolved
 `publicKeyJwk` (from the valid, anchored, non-deactivated DID log). A third
@@ -282,6 +305,7 @@ Claims:
 | `byoid_factors` | Counted factor count |
 | `byoid_points` | Total points of the counted factors (the rating is computed from this) |
 | `byoid_self_declared_human` | Present and `true` only if the person chose to sign the optional declaration with the consent; self-declared, not verified, 0 points |
+| `byoid_accounts` | Present only if the person ticked credentials to share: one entry per account with `provider` and only the fields that credential discloses (`handle`, `email`, `name`, `email_verified`, `verified_at`), verified at approval |
 
 `access_token` is an opaque random bearer token reserved for a future
 protected-resource / userinfo endpoint; no resource endpoint consumes it in
