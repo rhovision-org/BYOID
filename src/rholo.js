@@ -190,8 +190,29 @@ export class RholoClient {
       proposeOnDeploy: Boolean(status.proposeOnDeploy),
       devMode: Boolean(status.devMode),
     };
+    this._network.genesisHash = await this._genesisHash(this._network.shardId, status);
     this._networkAt = Date.now();
     return this._network;
+  }
+
+  /**
+   * The genesis hash deploy signatures are bound to (rholo D-1), from the
+   * node's status or its per-shard list. Null on a node that predates D-1,
+   * which verifies unbound signatures. Cached: a chain's genesis is fixed.
+   */
+  async _genesisHash(shardId, status) {
+    if (this._genesis && this._genesis.shardId === shardId) return this._genesis.hash;
+    let hash = typeof status.genesisHash === 'string' ? status.genesisHash : '';
+    try {
+      const listing = await this._json('/api/v1/shards');
+      const shard = (listing.shards || []).find((entry) => entry.shardId === shardId);
+      if (shard && shard.genesisHash) hash = shard.genesisHash;
+    } catch {
+      // No /shards on this node: it predates D-1 or serves one shard.
+    }
+    hash = /^[0-9a-f]{64}$/i.test(hash) ? hash.toLowerCase() : null;
+    if (hash) this._genesis = { shardId, hash };
+    return hash;
   }
 
   async latestBlock() {
@@ -313,7 +334,9 @@ export class RholoClient {
           validAfterBlockNumber: Math.max(0, network.latestBlockNumber - 1),
           shardId: network.shardId,
         };
-        const signed = signDeployData(data, this.deployerKey.privateKeyHex);
+        const signed = signDeployData(data, this.deployerKey.privateKeyHex, {
+          genesisHash: network.genesisHash,
+        });
         const payload = {
           data,
           deployer: this.deployerKey.publicKeyHex,

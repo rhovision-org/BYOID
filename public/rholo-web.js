@@ -56,6 +56,7 @@ function tag(fieldNumber, wireType) {
 
 function bytesField(fieldNumber, bytes) {
   const payload = typeof bytes === 'string' ? utf8(bytes) : bytes;
+  if (!payload.length) return new Uint8Array(0); // proto3 omits empty fields too
   const tagBytes = tag(fieldNumber, 2);
   const lengthBytes = encodeVarint(payload.length);
   const out = new Uint8Array(tagBytes.length + lengthBytes.length + payload.length);
@@ -66,6 +67,9 @@ function bytesField(fieldNumber, bytes) {
 }
 
 function varintField(fieldNumber, value) {
+  // proto3 leaves a zero out entirely, and rholo (prost) signs the bytes it
+  // re-encodes, so writing "field = 0" would change the signed hash.
+  if (BigInt(value) === 0n) return new Uint8Array(0);
   const tagBytes = tag(fieldNumber, 0);
   const valueBytes = encodeVarint(value);
   const out = new Uint8Array(tagBytes.length + valueBytes.length);
@@ -100,9 +104,40 @@ export function encodeDeployData(data) {
   return concat(parts);
 }
 
-export function signDeployData(data, privateKeyHex) {
+/** The domain tag rholo puts in front of every deploy it verifies (D-1). */
+export const DEPLOY_SIGNATURE_TAG = 'rchain-deploy-signature-v1';
+
+/**
+ * The bytes a deploy signature covers. Since rholo #689 (D-1) a signature is
+ * bound to the chain it is meant for:
+ *
+ *   u16_be(tag length) || tag || 0x01 || 32-byte genesis hash || DeployData
+ *
+ * A node that predates D-1 publishes no genesis hash and verifies the bare
+ * DeployData bytes, so without one the preimage is just those bytes.
+ */
+export function deploySigningPreimage(data, genesisHashHex = null) {
   const serialized = encodeDeployData(data);
-  const digest = blake2b(serialized, { dkLen: 32 });
+  if (!genesisHashHex) return serialized;
+  const genesis = unhex(genesisHashHex);
+  if (genesis.length !== 32) throw new Error('the genesis hash must be 32 bytes');
+  const tagBytes = utf8(DEPLOY_SIGNATURE_TAG);
+  return concat([
+    Uint8Array.of(tagBytes.length >> 8, tagBytes.length & 0xff),
+    tagBytes,
+    Uint8Array.of(1),
+    genesis,
+    serialized,
+  ]);
+}
+
+/**
+ * Sign deploy data for the chain whose genesis hash is given, returning the
+ * BLAKE2b-256 hash and DER signature (hex).
+ */
+export function signDeployData(data, privateKeyHex, { genesisHash = null } = {}) {
+  const serialized = encodeDeployData(data);
+  const digest = blake2b(deploySigningPreimage(data, genesisHash), { dkLen: 32 });
   const signature = secp256k1.sign(digest, unhex(privateKeyHex));
   return {
     serializedHex: hex(serialized),
@@ -292,6 +327,7 @@ export class RholoWebClient {
   setUrl(url) {
     this.url = String(url || '').trim().replace(/\/+$/, '');
     this._network = null;
+    this._genesis = null;
     this._networkAt = 0;
     this._funded = loadFunded(this.deployer.address, this.url) ? Promise.resolve() : null;
     return this.url;
@@ -363,8 +399,29 @@ export class RholoWebClient {
       proposeOnDeploy: Boolean(status.proposeOnDeploy),
       devMode: Boolean(status.devMode),
     };
+    this._network.genesisHash = await this._genesisHash(this._network.shardId, status);
     this._networkAt = Date.now();
     return this._network;
+  }
+
+  /**
+   * The genesis hash deploy signatures are bound to (rholo D-1), from the
+   * node's status or its per-shard list. Null on a node that predates D-1,
+   * which verifies unbound signatures. Cached: a chain's genesis is fixed.
+   */
+  async _genesisHash(shardId, status) {
+    if (this._genesis && this._genesis.shardId === shardId) return this._genesis.hash;
+    let hash = typeof status.genesisHash === 'string' ? status.genesisHash : '';
+    try {
+      const listing = await this._json('/api/v1/shards');
+      const shard = (listing.shards || []).find((entry) => entry.shardId === shardId);
+      if (shard && shard.genesisHash) hash = shard.genesisHash;
+    } catch {
+      // No /shards on this node: it predates D-1 or serves one shard.
+    }
+    hash = /^[0-9a-f]{64}$/i.test(hash) ? hash.toLowerCase() : null;
+    if (hash) this._genesis = { shardId, hash };
+    return hash;
   }
 
   async latestBlock() {
@@ -486,7 +543,9 @@ export class RholoWebClient {
           validAfterBlockNumber: Math.max(0, network.latestBlockNumber - 1),
           shardId: network.shardId,
         };
-        const signed = signDeployData(data, this.deployer.privateKeyHex);
+        const signed = signDeployData(data, this.deployer.privateKeyHex, {
+          genesisHash: network.genesisHash,
+        });
         const payload = {
           data,
           deployer: this.deployer.publicKeyHex,
