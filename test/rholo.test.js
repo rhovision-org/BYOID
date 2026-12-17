@@ -1,11 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { blake2b } from '@noble/hashes/blake2b';
+import { secp256k1 } from '@noble/curves/secp256k1';
+
 import {
   deployerFromPrivateKey,
+  deploySigningPreimage,
   encodeDeployData,
   revAddressFromPublicKey,
+  signDeployData,
 } from '../src/crypto.js';
+import * as web from '../public/rholo-web.js';
 import {
   decodeDataValues,
   makeAnchorTerm,
@@ -35,8 +41,55 @@ test('DeployDataProto encoding is the deterministic protobuf byte sequence', () 
   });
   assert.equal(
     Buffer.from(encoded).toString('hex'),
-    '1203312b3118013801400250005a052f726f6f74',
+    // validAfterBlockNumber = 0 is left out, as prost leaves it out.
+    '1203312b311801380140025a052f726f6f74',
   );
+});
+
+// A faucet drip the playground node signed itself (block 1 after its
+// 2026-12-17 reset), so these bytes are what rholo verifies today.
+const PLAYGROUND_GENESIS = '04627886594c5fd5a213ef7d0caa6ec85801b32ef24b7be2e9162080d6c82cbe';
+const PLAYGROUND_DRIP = {
+  deployer:
+    '0432fe20207afaec3c20d2efccfb76906008c5888be375d7abb4b4396250a97e01de2b9b9cd4096410ef61622c6afedece9ab0c6491cb78e0371d7e5bf8c0c5dbb',
+  sig: '3045022100b28591a9b22bcf17096ef3f9da2c4efad0571da3684a0a3fa59ce9f603e53be1022031cd62026b9492af00d8ebef97014e7ac357e0eb82c6bd74c0be5382dbce6d91',
+  data: {
+    term:
+      'new revVault(`rho:rchain:revVault`), deployerId(`rho:rchain:deployerId`), resultCh in {\n' +
+      '  revVault!("transfer", *deployerId, "11112HguBEdoZkXsa4ULZMRTujeGAWx5JiD2EPFKZUtBWvZZn9T3Dc", 30000000, *resultCh) |\n' +
+      '  for (_ <- resultCh) { Nil }\n}',
+    timestamp: 1797525113362,
+    phloPrice: 1,
+    phloLimit: 1000000,
+    validAfterBlockNumber: 1,
+    shardId: '/playground',
+  },
+};
+
+const verifies = (preimage, { sig, deployer }) =>
+  secp256k1.verify(secp256k1.Signature.fromDER(sig), blake2b(preimage, { dkLen: 32 }), deployer, {
+    lowS: false,
+  });
+
+test('a deploy signature is bound to the chain genesis (rholo D-1)', () => {
+  for (const preimage of [deploySigningPreimage, web.deploySigningPreimage]) {
+    assert.ok(verifies(preimage(PLAYGROUND_DRIP.data, PLAYGROUND_GENESIS), PLAYGROUND_DRIP));
+    assert.ok(!verifies(preimage(PLAYGROUND_DRIP.data, null), PLAYGROUND_DRIP));
+  }
+});
+
+test('signDeployData signs the domain-bound preimage, server and browser alike', () => {
+  const data = { ...PLAYGROUND_DRIP.data, timestamp: 1 };
+  const deployer = deployerFromPrivateKey(DEVNET_KEY);
+  for (const sign of [signDeployData, web.signDeployData]) {
+    const signed = sign(data, DEVNET_KEY, { genesisHash: PLAYGROUND_GENESIS });
+    assert.ok(
+      verifies(deploySigningPreimage(data, PLAYGROUND_GENESIS), {
+        sig: signed.signatureHex,
+        deployer: deployer.publicKeyHex,
+      }),
+    );
+  }
 });
 
 test('makeAnchorTerm emits a safe public-name send', () => {

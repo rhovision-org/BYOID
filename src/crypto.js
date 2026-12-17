@@ -116,6 +116,7 @@ function tag(fieldNumber, wireType) {
 
 function bytesField(fieldNumber, bytes) {
   const payload = typeof bytes === 'string' ? utf8(bytes) : bytes;
+  if (!payload.length) return new Uint8Array(0); // proto3 omits empty fields too
   const tagBytes = tag(fieldNumber, 2);
   const lengthBytes = encodeVarint(payload.length);
   const out = new Uint8Array(tagBytes.length + lengthBytes.length + payload.length);
@@ -126,6 +127,9 @@ function bytesField(fieldNumber, bytes) {
 }
 
 function varintField(fieldNumber, value) {
+  // proto3 leaves a zero out entirely, and rholo (prost) signs the bytes it
+  // re-encodes, so writing "field = 0" would change the signed hash.
+  if (BigInt(value) === 0n) return new Uint8Array(0);
   const tagBytes = tag(fieldNumber, 0);
   const valueBytes = encodeVarint(value);
   const out = new Uint8Array(tagBytes.length + valueBytes.length);
@@ -166,9 +170,40 @@ export function encodeDeployData(data) {
 }
 
 /** Sign deploy data, returning the BLAKE2b-256 hash and DER signature (hex). */
-export function signDeployData(data, privateKeyHex) {
+/** The domain tag rholo puts in front of every deploy it verifies (D-1). */
+export const DEPLOY_SIGNATURE_TAG = 'rchain-deploy-signature-v1';
+
+/**
+ * The bytes a deploy signature covers. Since rholo #689 (D-1) a signature is
+ * bound to the chain it is meant for:
+ *
+ *   u16_be(tag length) || tag || 0x01 || 32-byte genesis hash || DeployData
+ *
+ * A node that predates D-1 publishes no genesis hash and verifies the bare
+ * DeployData bytes, so without one the preimage is just those bytes.
+ */
+export function deploySigningPreimage(data, genesisHashHex = null) {
   const serialized = encodeDeployData(data);
-  const digest = blake2b(serialized, { dkLen: 32 });
+  if (!genesisHashHex) return serialized;
+  const genesis = unhex(genesisHashHex);
+  if (genesis.length !== 32) throw new Error('the genesis hash must be 32 bytes');
+  const tagBytes = utf8(DEPLOY_SIGNATURE_TAG);
+  return concat([
+    Uint8Array.of(tagBytes.length >> 8, tagBytes.length & 0xff),
+    tagBytes,
+    Uint8Array.of(1),
+    genesis,
+    serialized,
+  ]);
+}
+
+/**
+ * Sign deploy data for the chain whose genesis hash is given, returning the
+ * BLAKE2b-256 hash and DER signature (hex).
+ */
+export function signDeployData(data, privateKeyHex, { genesisHash = null } = {}) {
+  const serialized = encodeDeployData(data);
+  const digest = blake2b(deploySigningPreimage(data, genesisHash), { dkLen: 32 });
   const signature = secp256k1.sign(digest, unhex(privateKeyHex));
   return {
     serializedHex: hex(serialized),
