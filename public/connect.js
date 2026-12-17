@@ -26,7 +26,76 @@ const state = {
   busy: false,
   redirectTo: null,
   declared: false,
+  shared: new Set(),
 };
+
+const MAX_SHARED = 16;
+const FIELD_LABELS = { email: 'Email', handle: 'Username', name: 'Name' };
+const FIELD_ORDER = ['email', 'handle', 'name'];
+
+/**
+ * Every detail the person could share: one entry per field of each linked
+ * account, so two email addresses from two logins are two separate choices.
+ * Demo links are left out: they never count and are not verified.
+ */
+function shareableDetails() {
+  const links = Array.isArray(state.wallet?.links) ? state.wallet.links : [];
+  const details = [];
+  for (const link of links) {
+    if (!link || link.demo || typeof link.attestation !== 'string') continue;
+    const profile = link.profile || {};
+    for (const field of FIELD_ORDER) {
+      const value = profile[field];
+      if (typeof value !== 'string' || !value) continue;
+      details.push({
+        key: `${link.provider}|${link.subjectHash}|${field}`,
+        provider: link.provider,
+        subjectHash: link.subjectHash,
+        attestation: link.attestation,
+        attestationHash: link.attestationHash,
+        field,
+        value,
+        verified: field !== 'email' || profile.emailVerified === true,
+      });
+    }
+  }
+  return details;
+}
+
+/**
+ * Tick what the app asked for, once per assessment: for each requested field,
+ * the first verified value. Other values, such as a second email, stay
+ * unticked so each one is a separate choice.
+ */
+function applyRequestedDefaults() {
+  state.shared = new Set();
+  const requested = Array.isArray(state.data?.requestedDetails) ? state.data.requestedDetails : [];
+  for (const field of requested) {
+    const first = shareableDetails().find((detail) => detail.field === field && detail.verified);
+    if (first) state.shared.add(first.key);
+  }
+}
+
+function renderShareChoices() {
+  const details = shareableDetails();
+  const requested = Array.isArray(state.data?.requestedDetails) ? state.data.requestedDetails : [];
+  const asked = requested.length
+    ? `<p class="small">This app asks for: <strong>${esc(requested.map((field) => FIELD_LABELS[field].toLowerCase()).join(', '))}</strong>. The first verified one of each is ticked; change it if you like.</p>`
+    : '<p class="small muted">This app asks for nothing beyond your DID and rating.</p>';
+  if (!details.length) {
+    return `${asked}<p class="small muted">You have no linked account details to share. Link an account in the <a href="/" target="_blank" rel="noopener">BYOID wallet</a>, then re-check.</p>`;
+  }
+  const items = details.map((detail) => {
+    const checked = state.shared.has(detail.key);
+    const disabled = state.busy || (!checked && state.shared.size >= MAX_SHARED);
+    const note = detail.verified ? '' : ' <span class="badge badge-warn">not verified by the provider</span>';
+    return `<li><label style="display:flex;gap:8px;align-items:flex-start">
+      <input type="checkbox" data-action="share" data-id="${esc(detail.key)}" ${checked ? 'checked' : ''} ${disabled ? 'disabled' : ''} />
+      <span>${esc(FIELD_LABELS[detail.field])}: <strong>${esc(detail.value)}</strong> <small class="muted">from ${esc(detail.provider)}</small>${note}</span>
+    </label></li>`;
+  }).join('');
+  return `${asked}<p class="small muted">Only ticked details are shared. BYOID checks each against what the provider reported when you linked the account.</p><ul class="factor-list">${items}</ul>`;
+}
 
 function esc(value) {
   return String(value ?? '').replace(/[&<>"']/g, (ch) => ({
@@ -136,6 +205,7 @@ async function assess() {
       );
     }
     state.data = data;
+    applyRequestedDefaults();
     state.phase = 'ready';
   } catch (error) {
     state.phase = 'error';
@@ -306,7 +376,7 @@ function renderAssessment() {
           </div>
           <p class="card-lede">
             Approving shares your DID, trust rating and factor count with this app in a signed ID
-            token. Your private key never leaves this browser; only a signature over the consent
+            token, plus only the details you tick below. Your private key never leaves this browser; only a signature over the consent
             is sent to BYOID.
           </p>
           <div class="trust-now">
@@ -320,13 +390,19 @@ function renderAssessment() {
               <li>Trust rating: <strong>${esc(data.rating)} / 4</strong> (server-computed)</li>
               <li>Factor count and points: <strong>${esc(data.factorCount)}</strong> factor(s), <strong>${esc(data.factorValue ?? data.factorCount)}</strong> point(s)</li>
               ${state.declared ? '<li>That you declared yourself human (self-declared, unverified)</li>' : ''}
-              <li>Nothing else: no handles, emails, provider tokens or factor details</li>
+              ${state.shared.size
+                ? `<li>The ${state.shared.size} detail(s) you ticked under <strong>Choose what to share</strong></li>`
+                : '<li>Nothing else: no usernames, emails, provider tokens or factor details unless you tick them below</li>'}
             </ul>
           </div>
           ${keyCallout}
           ${anchoredCallout}
           ${requirementCallout}
           ${actionError}
+          <div class="info-box">
+            <h4>Choose what to share</h4>
+            ${renderShareChoices()}
+          </div>
           ${declarationBox}
           <div class="card-actions connect-actions">
             <button class="btn btn-accent" type="button" data-action="approve" ${approveDisabled ? 'disabled' : ''}>${approveLabel}</button>
@@ -395,15 +471,24 @@ async function approve() {
   render();
   try {
     const declared = Boolean(state.declared && state.data.optionalDeclaration);
-    const signed = declared
-      ? { ...state.data.consent, declaration: state.data.optionalDeclaration }
-      : state.data.consent;
+    const disclosures = shareableDetails()
+      .filter((detail) => state.shared.has(detail.key))
+      .map(({ provider, subjectHash, attestation, attestationHash, field, value }) => ({
+        provider, subjectHash, attestation, attestationHash, field, value,
+      }));
+    const share = disclosures.map(({ provider, subjectHash, field, value }) => ({ provider, subjectHash, field, value }));
+    const signed = {
+      ...(declared
+        ? { ...state.data.consent, declaration: state.data.optionalDeclaration }
+        : state.data.consent),
+      ...(share.length ? { share } : {}),
+    };
     const bytes = utf8(canonicalize(signed));
     const signature = b64url(await signEs256(state.privateKey, bytes));
     const response = await fetch('/api/oauth/approve', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ consentId: state.data.consentId, signature, declared }),
+      body: JSON.stringify({ consentId: state.data.consentId, signature, declared, disclosures }),
     });
     const result = await response.json().catch(() => null);
     if (!response.ok) {
@@ -466,6 +551,11 @@ root.addEventListener('click', async (event) => {
     await approve();
   } else if (action === 'deny') {
     await deny();
+  } else if (action === 'share') {
+    const id = target.dataset.id;
+    if (target.checked) state.shared.add(id);
+    else state.shared.delete(id);
+    render();
   } else if (action === 'declare') {
     state.declared = Boolean(target.checked);
     render();

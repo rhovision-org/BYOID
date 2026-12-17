@@ -137,8 +137,8 @@ Discovery is `issuer = PUBLIC_URL` and endpoints are under `PUBLIC_URL`.
 `response_types_supported: ["code"]`, `grant_types_supported:
 ["authorization_code"]`, `code_challenge_methods_supported: ["S256"]`,
 `id_token_signing_alg_values_supported: ["ES256"]`, `scopes_supported:
-["openid"]`, `token_endpoint_auth_methods_supported: ["none"]`,
-`claims_supported: ["sub","iss","aud","exp","iat","byoid_trust","byoid_factors","byoid_points","byoid_self_declared_human"]`. A
+["openid","email","profile"]`, `token_endpoint_auth_methods_supported: ["none"]`,
+`claims_supported: ["sub","iss","aud","exp","iat","byoid_trust","byoid_factors","byoid_points","byoid_self_declared_human","byoid_accounts","email","email_verified","preferred_username","name"]`. A
 `byoid_trust` extension object documents the `byoid_trust` minimum-rating
 parameter (0–4) and the 2/4/8/16 thresholds.
 
@@ -154,7 +154,7 @@ Query parameters:
 | `state` | Required, non-empty, at most 512 characters |
 | `code_challenge` | Required; base64url PKCE challenge (43–128 chars) |
 | `code_challenge_method` | Required; must be `S256` |
-| `scope` | Optional; only `openid` is supported |
+| `scope` | Optional; `openid`, plus `email` and/or `profile` to ask for those details (the person still chooses). Must include `openid` |
 | `byoid_trust` | Optional minimum rating, integer `0`–`4`; absent means `0` |
 
 Invalid requests return HTTP 400 with a static same-origin HTML error page
@@ -175,7 +175,8 @@ runs under the existing CSP (`script-src 'self'`, no inline script). It:
 - says so and links to BYOID home when no wallet is present;
 - calls `POST /api/oauth/assess` with the authorize request plus `did`,
   `attestations` and `revAddress`;
-- shows the app name, what is shared (DID, trust rating and factor count),
+- shows the app name, what is shared (DID, trust rating and factor count,
+  plus any details the person ticks under "Choose what to share"),
   the rating ladder and current rating, counted factors, ignored demo links
   labelled "demo, not counted", guidance/what is missing, a re-check action,
   and an "Open BYOID wallet to add a factor" link;
@@ -219,6 +220,43 @@ the signature over exactly that object, and the ID token then carries
 `byoid_self_declared_human: true`. It is self-declared and unverified (a script
 holding the key can sign it too) and adds no points. See
 [factors.md](factors.md#the-i-am-human-declaration).
+
+**Choosing what to share.** Beyond the DID and rating, the person decides what
+the app learns, one detail at a time. The connect page lists every email,
+username and name from the wallet's live linked accounts, one checkbox each, so
+two email addresses from two logins are two separate choices. Demo links are
+not offered.
+
+- **What the app requested starts ticked.** An app asks with the standard
+  scopes: `email` for an email address, `profile` for a username and name
+  (assess returns them as `requestedDetails`). For each requested field the
+  first verified value is ticked; any other values, such as a second email,
+  start unticked. With scope `openid` alone nothing is ticked.
+- **Unverified emails are labelled.** An email the provider did not mark
+  verified (Facebook never does) shows "not verified by the provider" and is
+  never ticked by default.
+
+For the ticked details the page signs `{ ...consent, share }` (plus the
+declaration if ticked), where `share` is `[{ provider, subjectHash, field, value }]`,
+and posts `disclosures` (each also carrying the link's agent attestation and
+its hash). The server (`src/disclosure.js`):
+
+- rebuilds `share` from the disclosures, so a detail swapped after signing fails
+  the signature check;
+- requires, for each one, a valid agent attestation bound to this DID and
+  account, a matching link anchored in the DID log, and the value hashing to
+  the one the provider reported when the account was linked; otherwise it
+  refuses with `disclosure-invalid`;
+- puts the details, grouped by account, in `byoid_accounts`, for example
+  `[{ "provider": "github", "email": "alice@work.example", "email_verified": true }, { "provider": "google", "handle": "alice" }]`,
+  and fills the standard claims for the requested scopes: `email` and
+  `email_verified` from the first verified shared email (else the first
+  shared email), `preferred_username` from the first shared username, `name`
+  from the first shared name. With nothing ticked none of these claims appear.
+
+At most 16 details can be shared per approval. Emails today come only from
+provider logins; separately certified claims, email first, are planned (see
+[factors.md](factors.md#certified-claims)).
 
 The server verifies the signature against the DID's resolved
 `publicKeyJwk` (from the valid, anchored, non-deactivated DID log). A third
@@ -282,6 +320,9 @@ Claims:
 | `byoid_factors` | Counted factor count |
 | `byoid_points` | Total points of the counted factors (the rating is computed from this) |
 | `byoid_self_declared_human` | Present and `true` only if the person chose to sign the optional declaration with the consent; self-declared, not verified, 0 points |
+| `byoid_accounts` | Present only if the person ticked details to share: one entry per account with `provider` and only the ticked `email` (with `email_verified`), `handle` and `name`, verified at approval |
+| `email`, `email_verified` | With scope `email` and a shared email: the first verified shared email, else the first shared email |
+| `preferred_username`, `name` | With scope `profile` and a shared username or name: the first shared one |
 
 `access_token` is an opaque random bearer token reserved for a future
 protected-resource / userinfo endpoint; no resource endpoint consumes it in
@@ -412,6 +453,6 @@ Not covered / known debt:
   echoing a `nonce` (authorize parameter, consent binding, id_token claim) is
   future work.
 - No dynamic client registration, no userinfo or protected-resource endpoint,
-  no refresh tokens, no `email`/`profile` scopes.
+  no refresh tokens.
 - Demo provider links never count; live provider verification requires live
   OAuth provider configuration (`docs/oauth.md`) and is not claimed here.

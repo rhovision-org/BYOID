@@ -31,15 +31,22 @@ import {
   verifyEs256,
 } from './crypto.js';
 import { canonicalize, isDid, isRevAddress, publicJwkOf } from '../public/shared.js';
+import {
+  MAX_DISCLOSURES,
+  disclosureShapeError,
+  requestedFields,
+  shareEntry,
+  standardClaims,
+  verifyDisclosures,
+} from './disclosure.js';
 import { evaluateTrust, ratingLadder } from './trust.js';
 
 export const CONSENT_TTL_MS = 10 * 60 * 1000;
 export const CODE_TTL_MS = 120 * 1000;
 export const ID_TOKEN_TTL_SECONDS = 3600;
-export const SUPPORTED_SCOPES = Object.freeze(['openid']);
+export const SUPPORTED_SCOPES = Object.freeze(['openid', 'email', 'profile']);
 export const MAX_CONSENTS = 10_000;
 export const MAX_CODES = 10_000;
-
 const CONSENT_TYPE = 'byoid.oauth.consent';
 const CONSENT_VERSION = 2;
 
@@ -208,6 +215,11 @@ export function createOAuthProvider({
       'byoid_factors',
       'byoid_points',
       'byoid_self_declared_human',
+      'byoid_accounts',
+      'email',
+      'email_verified',
+      'preferred_username',
+      'name',
     ],
     subject_types_supported: ['public'],
     byoid_trust: {
@@ -215,7 +227,20 @@ export function createOAuthProvider({
       min_rating: 0,
       max_rating: 4,
       thresholds: [2, 4, 8, 16],
-      id_token_claims: ['byoid_trust', 'byoid_factors', 'byoid_points', 'byoid_self_declared_human'],
+      id_token_claims: [
+        'byoid_trust',
+        'byoid_factors',
+        'byoid_points',
+        'byoid_self_declared_human',
+        'byoid_accounts',
+      ],
+      shared_details: {
+        chosen_by: 'person',
+        default: 'what the scope requests, else nothing',
+        fields: { email: 'email scope', handle: 'profile scope', name: 'profile scope' },
+        max: MAX_DISCLOSURES,
+        claim: 'byoid_accounts',
+      },
       thresholds_apply_to: 'points',
       optional_declaration: {
         text: HUMAN_DECLARATION,
@@ -287,9 +312,12 @@ export function createOAuthProvider({
     if (rawScope !== null && rawScope.trim() !== '') {
       const requested = rawScope.trim().split(/\s+/);
       if (requested.some((value) => !SUPPORTED_SCOPES.includes(value))) {
-        return fail('invalid_scope', 'only the openid scope is supported');
+        return fail('invalid_scope', 'supported scopes are openid, email and profile');
       }
-      scope = 'openid';
+      if (!requested.includes('openid')) {
+        return fail('invalid_scope', 'scope must include openid');
+      }
+      scope = SUPPORTED_SCOPES.filter((value) => requested.includes(value)).join(' ');
     }
 
     const rawTrust = readParam(params, 'byoid_trust');
@@ -421,6 +449,7 @@ export function createOAuthProvider({
       consentId,
       consent,
       optionalDeclaration: HUMAN_DECLARATION,
+      requestedDetails: requestedFields(request.scope),
       consentExpiresAt: new Date(nowMs + consentTtlMs).toISOString(),
     };
   }
@@ -452,6 +481,10 @@ export function createOAuthProvider({
       );
     }
 
+    const disclosures = body.disclosures === undefined ? [] : body.disclosures;
+    const shapeError = disclosureShapeError(disclosures);
+    if (shapeError) throw new HttpError(400, 'invalid-disclosures', shapeError);
+
     const record = loadConsent(consentId);
     // Single use: consume synchronously before any await so two racing
     // approvals cannot both mint a code. A failed attempt burns the consent;
@@ -480,7 +513,15 @@ export function createOAuthProvider({
     // With declared: true the signature must cover the consent plus the
     // declaration text, so the claim is only ever issued for a signed statement.
     const declared = body.declared === true;
-    const signed = declared ? { ...record.consent, declaration: HUMAN_DECLARATION } : record.consent;
+    // The signature covers exactly the details the person chose to share
+    // (provider, account, field and value). With nothing shared the signed
+    // object is the consent itself (plus the optional declaration).
+    const share = disclosures.map(shareEntry);
+    const signed = {
+      ...record.consent,
+      ...(declared ? { declaration: HUMAN_DECLARATION } : {}),
+      ...(share.length ? { share } : {}),
+    };
     const consentBytes = utf8(canonicalize(signed));
     const verified = await verifyEs256(resolution.publicKeyJwk, consentBytes, signatureBytes);
     if (!verified) {
@@ -488,6 +529,22 @@ export function createOAuthProvider({
         400,
         'invalid-signature',
         'the consent signature does not verify with the DID public key',
+      );
+    }
+
+    let accounts;
+    try {
+      accounts = await verifyDisclosures({
+        did: record.consent.did,
+        disclosures,
+        resolution,
+        agent,
+      });
+    } catch (error) {
+      throw new HttpError(
+        400,
+        'disclosure-invalid',
+        `${error.message}. Untick it, or link that account again in the BYOID wallet.`,
       );
     }
 
@@ -518,6 +575,7 @@ export function createOAuthProvider({
       factorCount: record.factorCount,
       factorValue: record.factorValue,
       declared,
+      accounts,
     });
 
     return {
@@ -611,6 +669,11 @@ export function createOAuthProvider({
     // Present only when the DID key signed HUMAN_DECLARATION with the consent.
     // Self-declared: not verified and worth 0 points.
     if (record.declared) claims.byoid_self_declared_human = true;
+    // Only what the person ticked on the connect page, verified at approval.
+    if (Array.isArray(record.accounts) && record.accounts.length) {
+      claims.byoid_accounts = record.accounts;
+      Object.assign(claims, standardClaims(record.scope, record.accounts));
+    }
     const idToken = await jwsSign(agent.privateJwk, agent.kid, claims);
     const accessToken = randomBase64Url(32);
 
