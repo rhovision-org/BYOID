@@ -1,7 +1,8 @@
 # Live OAuth setup
 
 BYOID supports live Google, GitHub, Facebook, and Apple sign-in through the Node
-server. The GitHub Pages build cannot run this flow securely because it cannot
+server. For BYOID itself acting as an OAuth/OIDC provider for relying apps
+("Connect with BYOID"), see [oauth-provider.md](oauth-provider.md). The GitHub Pages build cannot run this flow securely because it cannot
 keep a client secret or sign server-side attestations. The Pages build remains
 in demo mode by design.
 

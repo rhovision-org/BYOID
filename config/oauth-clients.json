@@ -1,0 +1,9 @@
+{
+  "clients": [
+    {
+      "client_id": "byoid-connect-demo",
+      "name": "BYOID Connect demo",
+      "redirect_uris": ["http://127.0.0.1:4321/callback"]
+    }
+  ]
+}

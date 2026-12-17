@@ -112,10 +112,13 @@ export const config = {
   oauth: {
     demoMode,
     providers,
+    // Static client registry for BYOID acting as an OAuth/OIDC provider.
+    clientsFile: envString('OAUTH_CLIENTS_FILE', path.join(rootDir, 'config', 'oauth-clients.json')),
   },
   rateLimit: {
     anchorPerMinute: envInt('ANCHOR_RATE_LIMIT', 30),
     demoPerMinute: envInt('DEMO_RATE_LIMIT', 30),
+    oauthPerMinute: envInt('OAUTH_RATE_LIMIT', 60),
   },
 };
 

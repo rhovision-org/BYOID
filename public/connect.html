@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <meta name="robots" content="noindex" />
+    <title>Connect with BYOID</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="header-inner">
+        <a class="brand" href="/" aria-label="BYOID home">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 32 32" fill="none">
+              <path d="M16 3.5 27 9.2v13.6L16 28.5 5 22.8V9.2L16 3.5Z" stroke="currentColor" stroke-width="1.6" />
+              <circle cx="16" cy="14" r="3.2" stroke="currentColor" stroke-width="1.6" />
+              <path d="M16 17.2v6.2M12.8 20.4h6.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+            </svg>
+          </span>
+          <span class="brand-text">
+            <strong>BYOID</strong>
+            <small>Bring Your Own Identity</small>
+          </span>
+        </a>
+        <div class="header-meta">
+          <span class="pill pill-quiet">Connect with BYOID</span>
+        </div>
+      </div>
+    </header>
+    <main class="layout connect-layout" id="connect-root">
+      <div class="card">
+        <p class="eyebrow">Connect with BYOID</p>
+        <h1 class="connect-title">Checking your BYOID wallet…</h1>
+        <p class="card-lede">
+          This page reads the app's authorization request from the address bar and asks the
+          BYOID server to assess your current trust rating.
+        </p>
+        <noscript>
+          <div class="demo-callout">
+            <strong>JavaScript is required.</strong> This page loads the same-origin
+            <span class="mono-inline">/connect.js</span> module to read your local BYOID key
+            and sign the consent.
+          </div>
+        </noscript>
+      </div>
+    </main>
+    <script type="module" src="/connect.js"></script>
+  </body>
+</html>
