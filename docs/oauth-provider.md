@@ -255,8 +255,8 @@ its hash). The server (`src/disclosure.js`):
   from the first shared name. With nothing ticked none of these claims appear.
 
 At most 16 details can be shared per approval. Emails today come only from
-provider logins; a separately certified email is planned (see
-[factors.md](factors.md#email-certification)).
+provider logins; separately certified claims, email first, are planned (see
+[factors.md](factors.md#certified-claims)).
 
 The server verifies the signature against the DID's resolved
 `publicKeyJwk` (from the valid, anchored, non-deactivated DID log). A third

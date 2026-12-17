@@ -50,8 +50,8 @@ In the order they unlock the most choice and recovery:
    ([#9](https://github.com/rhovision-org/BYOID/issues/9)), and the key-to-DID
    trust lookup for QLF and rhogov
    ([#18](https://github.com/rhovision-org/BYOID/issues/18)).
-5. **Certified email** from a separate, pluggable certifier service, so an
-   address no login vouches for can be proved and shared
+5. **Certified claims** from pluggable certifiers through one interface and
+   an on-chain certifier registry, email first, then phone and domain
    ([#29](https://github.com/rhovision-org/BYOID/issues/29)).
 6. **Factor value rules** still planned in docs/factors.md: identity age, a
    cap per provider, activity over time, stake behind the REV card.
