@@ -394,9 +394,11 @@ test('discovery document and JWKS have the required shape', async (t) => {
     'byoid_trust',
     'byoid_factors',
     'byoid_points',
-    'byoid_human_declared',
+    'byoid_self_declared_human',
   ]);
-  assert.equal(doc.byoid_trust.human_declaration, HUMAN_DECLARATION);
+  assert.equal(doc.byoid_trust.optional_declaration.text, HUMAN_DECLARATION);
+  assert.equal(doc.byoid_trust.optional_declaration.verified, false);
+  assert.equal(doc.byoid_trust.optional_declaration.points, 0);
   assert.equal(doc.byoid_trust.authorize_parameter, 'byoid_trust');
   assert.deepEqual(doc.byoid_trust.thresholds, [2, 4, 8, 16]);
   assert.equal(doc.byoid_trust.demo_links_count, false);
@@ -462,7 +464,8 @@ test('authorize serves the external-script connect page for a valid request', as
   assert.match(js, /byoid\.wallet\.v1/);
   assert.match(js, /wallet-key/);
   assert.match(js, /signEs256/);
-  assert.match(js, /canonicalize\(state\.data\.consent\)/);
+  assert.match(js, /canonicalize\(signed\)/);
+  assert.match(js, /\? \{ \.\.\.state\.data\.consent, declaration: state\.data\.optionalDeclaration \}\n\s+: state\.data\.consent;/);
 
   const sharedRes = await fetch(`${ctx.app.baseUrl}/shared.js`);
   assert.equal(sharedRes.status, 200);
@@ -707,24 +710,47 @@ test('approve refuses a signature from the wrong key or over a tampered consent'
   assert.equal(typeof redirect.searchParams.get('code'), 'string');
 });
 
-test('the consent carries the human declaration and approval must sign it', async (t) => {
+test('the human declaration is optional, signed when made, and reported as self-declared', async (t) => {
   const ctx = await setup();
   t.after(() => ctx.app.close());
   const wallet = await buildWallet(ctx);
 
+  // The consent itself carries no declaration; the page is offered it separately.
   const first = await assessWallet(ctx, wallet, { overrides: { byoid_trust: '1' } });
-  assert.equal(first.data.consent.declaration, HUMAN_DECLARATION);
+  assert.equal('declaration' in first.data.consent, false);
+  assert.equal(first.data.optionalDeclaration, HUMAN_DECLARATION);
   assert.equal(first.data.consent.v, 2);
 
-  // Signing the consent with the declaration left out does not approve.
-  const { declaration, ...withoutDeclaration } = first.data.consent;
-  assert.ok(declaration);
-  const res = await postJson(ctx.app.baseUrl, '/api/oauth/approve', {
+  // declared: true with a signature over the plain consent is refused.
+  let res = await postJson(ctx.app.baseUrl, '/api/oauth/approve', {
     consentId: first.data.consentId,
-    signature: await signConsent(wallet, withoutDeclaration),
+    signature: await signConsent(wallet, first.data.consent),
+    declared: true,
   });
   assert.equal(res.status, 400);
   assert.equal((await res.json()).error.code, 'invalid-signature');
+
+  // Signing the consent plus the declaration approves and adds the claim.
+  const second = await assessWallet(ctx, wallet, { overrides: { byoid_trust: '1' } });
+  res = await postJson(ctx.app.baseUrl, '/api/oauth/approve', {
+    consentId: second.data.consentId,
+    signature: await signConsent(wallet, { ...second.data.consent, declaration: HUMAN_DECLARATION }),
+    declared: true,
+  });
+  const text = await res.text();
+  assert.equal(res.status, 200, text);
+  const code = new URL(JSON.parse(text).redirectTo).searchParams.get('code');
+  const token = await tokenRequest(ctx, {
+    grant_type: 'authorization_code',
+    code,
+    redirect_uri: REDIRECT_URI,
+    client_id: CLIENT_ID,
+    code_verifier: second.verifier,
+  });
+  assert.equal(token.status, 200, JSON.stringify(token.body));
+  const verified = await jwsVerify(ctx.agent.publicJwk, token.body.id_token);
+  assert.equal(verified.payload.byoid_self_declared_human, true);
+  assert.equal(verified.payload.byoid_points, 3);
 });
 
 test('approve refuses when the DID does not meet the required trust rating', async (t) => {
@@ -978,8 +1004,8 @@ test('the full code flow returns an ES256 ID token with the DID and trust rating
     byoid_trust: 1,
     byoid_factors: 3,
     byoid_points: 3,
-    byoid_human_declared: true,
   });
+  assert.equal('byoid_self_declared_human' in payload, false);
 
   // The sample relying app verifies with the JWK served at /oauth/jwks.json.
   const jwks = await (await fetch(`${ctx.app.baseUrl}/oauth/jwks.json`)).json();

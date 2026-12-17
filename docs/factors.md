@@ -49,7 +49,7 @@ thresholds are a rule of thumb until the shared MrE scorer replaces them
 | Vouched for by people who know you | Planned | Weighted by the vouchers' own standing, capped | Other people stake their standing on you | Vouchers can be guardians | [#9](https://github.com/rhovision-org/BYOID/issues/9) |
 | Credential from an issuer (over 21, member of, employee of) | Planned | Set per issuer | A third party checked a fact | No | [#6](https://github.com/rhovision-org/BYOID/issues/6) |
 | Domain or website ownership | Planned | 1 | Control of a DNS name | No | [#24](https://github.com/rhovision-org/BYOID/issues/24) |
-| "I am human" declaration | Live (Connect) | 0 | A signed promise, not a proof | No | PR #26 |
+| "I am human" declaration (optional) | Live (Connect) | 0 | A self-declared, signed statement, not a proof | No | PR #27 |
 
 Demo provider links never count, and there is no conversion of demo evidence
 into real evidence (enforced in `evaluateTrust`).
@@ -94,20 +94,24 @@ person's wallet; only its hash is anchored on chain.
 
 ## The "I am human" declaration
 
-Connect with BYOID shows a checkbox: *I am a human being, I am approving this
-myself, and this DID is mine.* Approve stays disabled until it is ticked.
+Connect with BYOID offers an **optional** checkbox: *I am a human being, I am
+approving this myself, and this DID is mine.* Approve works without it.
 
-- **What enforces it.** The declaration is part of the consent object, and
-  approval is a DID-key signature over the whole consent
-  (`HUMAN_DECLARATION` in `src/oauth.js`). No authorization code is issued
-  without that signature. The ID token reports `byoid_human_declared: true`.
-- **What it does not do.** It is not proof of personhood. A script that holds
-  the key can sign it too, so it adds **0 points**. Calling it a check would
-  over-claim.
-- **What it adds.** A signed statement attributed to the DID. A community that
-  learns the DID is a bot can point to the signature, and a community using
-  rhogov's web of trust can censure the REV key bound to it by its REV card. Combined with vouching, that gives the
-  declaration weight without trusting the checkbox itself.
+- **What enforces it.** If the person ticks it, the page signs the consent
+  together with the declaration and sends `declared: true`; the server verifies
+  the DID-key signature over both (`HUMAN_DECLARATION` in `src/oauth.js`) and
+  only then puts `byoid_self_declared_human: true` in the ID token. Without it,
+  the claim is absent.
+- **What it does not do.** It is not proof of personhood and is not verified.
+  A script that holds the key can sign it too, so it adds **0 points**. The
+  claim's name says "self-declared" so no app mistakes it for a check.
+- **Why keep it.** It costs the person one click and gives an app a signed,
+  attributable statement rather than nothing. Its real weight arrives with
+  vouching and personhood ([#9](https://github.com/rhovision-org/BYOID/issues/9),
+  [#21](https://github.com/rhovision-org/BYOID/issues/21)): a community that
+  learns the DID is a script can point to the signature, and rhogov's web of
+  trust can censure the REV key bound to it by its REV card. Until then it is a
+  statement, nothing more.
 - **Planned.** Record the declaration once in the DID log (rather than per
   connection), and let a person withdraw it.
 

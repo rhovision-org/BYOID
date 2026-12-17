@@ -29,7 +29,7 @@ portable identity, linking several accounts, proofs, a shareable profile and
 
 - PR [#26](https://github.com/rhovision-org/BYOID/pull/26) Connect with BYOID:
   OAuth/OIDC provider with a trust rating, factor values by account age and
-  activity, the signed "I am human" declaration and guided factor choice.
+  activity, an optional self-declared "I am human" statement and guided factor choice.
   First step of [#8](https://github.com/rhovision-org/BYOID/issues/8).
 - PR [#25](https://github.com/rhovision-org/BYOID/pull/25) Harden the REV
   proof registry ([#14](https://github.com/rhovision-org/BYOID/issues/14)).

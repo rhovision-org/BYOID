@@ -138,7 +138,7 @@ Discovery is `issuer = PUBLIC_URL` and endpoints are under `PUBLIC_URL`.
 ["authorization_code"]`, `code_challenge_methods_supported: ["S256"]`,
 `id_token_signing_alg_values_supported: ["ES256"]`, `scopes_supported:
 ["openid"]`, `token_endpoint_auth_methods_supported: ["none"]`,
-`claims_supported: ["sub","iss","aud","exp","iat","byoid_trust","byoid_factors","byoid_points","byoid_human_declared"]`. A
+`claims_supported: ["sub","iss","aud","exp","iat","byoid_trust","byoid_factors","byoid_points","byoid_self_declared_human"]`. A
 `byoid_trust` extension object documents the `byoid_trust` minimum-rating
 parameter (0–4) and the 2/4/8/16 thresholds.
 
@@ -206,19 +206,19 @@ signs `utf8(canonicalize(consent))` with the DID P-256 private key and posts
   "rating": 1,
   "factorCount": 3,
   "factorValue": 3,
-  "declaration": "I am a human being, I am approving this myself, and this DID is mine.",
   "issuedAt": 1767225600,
   "expiresAt": 1767226200
 }
 ```
 
-**The human declaration.** Every consent carries `declaration`, and the connect
-page enables Approve only once the person ticks a checkbox showing that text.
-The checkbox is a convenience; what enforces the declaration is that approval
-is a DID-key signature over the whole consent, so no code is issued without a
-signed declaration. It is not proof of personhood (a script holding the key can
-sign it too) and it adds no points. What it does add is a signed, attributable
-statement a community can hold the DID to. See [factors.md](factors.md).
+**The optional human declaration.** Assess also returns `optionalDeclaration`.
+The connect page shows it as an unticked checkbox and Approve does not depend
+on it. If the person ticks it, the page signs `{ ...consent, declaration }`
+instead of the consent alone and posts `declared: true`; the server verifies
+the signature over exactly that object, and the ID token then carries
+`byoid_self_declared_human: true`. It is self-declared and unverified (a script
+holding the key can sign it too) and adds no points. See
+[factors.md](factors.md#the-i-am-human-declaration).
 
 The server verifies the signature against the DID's resolved
 `publicKeyJwk` (from the valid, anchored, non-deactivated DID log). A third
@@ -281,7 +281,7 @@ Claims:
 | `byoid_trust` | Server-computed rating 0–4 |
 | `byoid_factors` | Counted factor count |
 | `byoid_points` | Total points of the counted factors (the rating is computed from this) |
-| `byoid_human_declared` | `true`: the DID key signed the human declaration in the consent |
+| `byoid_self_declared_human` | Present and `true` only if the person chose to sign the optional declaration with the consent; self-declared, not verified, 0 points |
 
 `access_token` is an opaque random bearer token reserved for a future
 protected-resource / userinfo endpoint; no resource endpoint consumes it in

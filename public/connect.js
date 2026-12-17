@@ -265,9 +265,8 @@ function renderAssessment() {
   const requirementMet = Boolean(guidance.requirementMet);
   const requiredRating = guidance.requiredRating ?? data.request?.requiredRating ?? 0;
   const anchored = Boolean(data.didAnchored);
-  const declaration = data.consent?.declaration || '';
-  const approveDisabled = !requirementMet || !state.privateKey || state.busy || !anchored
-    || (declaration && !state.declared);
+  const declaration = data.optionalDeclaration || '';
+  const approveDisabled = !requirementMet || !state.privateKey || state.busy || !anchored;
   const keyCallout = state.privateKey
     ? ''
     : `<div class="demo-callout callout-error"><strong>Signing key unavailable.</strong> ${
@@ -279,7 +278,7 @@ function renderAssessment() {
   const declarationBox = declaration
     ? `<label class="small" style="display:flex;gap:8px;align-items:flex-start;margin:12px 0">
         <input type="checkbox" data-action="declare" ${state.declared ? 'checked' : ''} ${state.busy ? 'disabled' : ''} />
-        <span><strong>${esc(declaration)}</strong><br><span class="muted">Approving signs this statement with your DID key and the app is told you made it. It does not prove you are human and adds no points; it is a promise your community can hold you to.</span></span>
+        <span>Optional: also sign <em>&ldquo;${esc(declaration)}&rdquo;</em><br><span class="muted">Signed statement only. It is not a check that you are human, adds 0 points and is not needed to approve. If you tick it, the app is told you declared it yourself.</span></span>
       </label>`
     : '';
   const anchoredCallout = anchored
@@ -320,7 +319,7 @@ function renderAssessment() {
               <li>Your DID: <span class="mono-inline">${esc(data.did)}</span></li>
               <li>Trust rating: <strong>${esc(data.rating)} / 4</strong> (server-computed)</li>
               <li>Factor count and points: <strong>${esc(data.factorCount)}</strong> factor(s), <strong>${esc(data.factorValue ?? data.factorCount)}</strong> point(s)</li>
-              ${declaration ? '<li>That you signed the statement below</li>' : ''}
+              ${state.declared ? '<li>That you declared yourself human (self-declared, unverified)</li>' : ''}
               <li>Nothing else: no handles, emails, provider tokens or factor details</li>
             </ul>
           </div>
@@ -391,17 +390,20 @@ function render() {
 async function approve() {
   if (state.busy || !state.data || !state.privateKey) return;
   if (!state.data.guidance?.requirementMet || !state.data.didAnchored) return;
-  if (state.data.consent?.declaration && !state.declared) return;
   state.busy = true;
   state.actionError = null;
   render();
   try {
-    const bytes = utf8(canonicalize(state.data.consent));
+    const declared = Boolean(state.declared && state.data.optionalDeclaration);
+    const signed = declared
+      ? { ...state.data.consent, declaration: state.data.optionalDeclaration }
+      : state.data.consent;
+    const bytes = utf8(canonicalize(signed));
     const signature = b64url(await signEs256(state.privateKey, bytes));
     const response = await fetch('/api/oauth/approve', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ consentId: state.data.consentId, signature }),
+      body: JSON.stringify({ consentId: state.data.consentId, signature, declared }),
     });
     const result = await response.json().catch(() => null);
     if (!response.ok) {
