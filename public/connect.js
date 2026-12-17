@@ -25,6 +25,7 @@ const state = {
   actionError: null,
   busy: false,
   redirectTo: null,
+  declared: false,
 };
 
 function esc(value) {
@@ -149,8 +150,8 @@ function renderLadder(data) {
       const current = step.rating === data.rating;
       const reached = data.rating >= step.rating;
       const range = step.maxFactors === null
-        ? `${step.minFactors}+ factors`
-        : `${step.minFactors}–${step.maxFactors} factors`;
+        ? `${step.minFactors}+ points`
+        : `${step.minFactors}–${step.maxFactors} points`;
       return `<li class="rating-step${reached ? ' is-reached' : ''}${current ? ' is-current' : ''}">
         <span class="rating-num">${esc(step.rating)}</span>
         <span class="rating-meta"><strong>${esc(step.label)}</strong><small class="muted">${esc(range)}</small></span>
@@ -168,12 +169,15 @@ function renderFactors(data) {
   }
   const items = factors
     .map((factor) => {
-      const detail = factor.type === 'rev'
-        ? `<span class="mono-inline">${esc(factor.address)}</span>`
-        : `<span class="badge badge-ok">+1</span><strong>${esc(factor.label)}</strong>${
-            factor.subjectHash ? ` <span class="mono-inline">${esc(String(factor.subjectHash).slice(0, 14))}…</span>` : ''
-          }`;
-      return `<li>${factor.type === 'rev' ? `<span class="badge badge-ok">+1</span><strong>${esc(factor.label)}</strong>` : ''}${detail}</li>`;
+      const value = Number.isFinite(factor.value) ? factor.value : 1;
+      const id = factor.type === 'rev'
+        ? ` <span class="mono-inline">${esc(factor.address)}</span>`
+        : factor.subjectHash
+          ? ` <span class="mono-inline">${esc(String(factor.subjectHash).slice(0, 14))}…</span>`
+          : '';
+      const since = factor.accountCreatedMonth ? ` · since ${esc(factor.accountCreatedMonth)}` : '';
+      const basis = factor.valueBasis ? `<br><small class="muted">${esc(factor.valueBasis)}${since}</small>` : '';
+      return `<li><span class="badge badge-ok">+${esc(value)}</span><strong>${esc(factor.label)}</strong>${id}${basis}</li>`;
     })
     .join('');
   return `<ul class="factor-list">${items}</ul>`;
@@ -198,11 +202,19 @@ function renderGuidance(data) {
   const guidance = data.guidance || {};
   const nextLine = guidance.nextRating === null || guidance.nextRating === undefined
     ? '<p class="small muted">You are at the highest rating on the ladder.</p>'
-    : `<p class="small"><strong>Next rating ${esc(guidance.nextRating)}</strong> needs ${esc(guidance.nextThreshold)} factors; add <strong>${esc(guidance.factorsNeeded)}</strong> more.</p>`;
+    : `<p class="small"><strong>Next rating ${esc(guidance.nextRating)}</strong> needs ${esc(guidance.nextThreshold)} points; add <strong>${esc(guidance.factorsNeeded)}</strong> more.</p>`;
   const suggestions = (guidance.suggestions || [])
     .map((suggestion) => `<li>${esc(suggestion)}</li>`)
     .join('');
-  return `${nextLine}<ul class="guidance-list">${suggestions}</ul>`;
+  const options = (guidance.options || [])
+    .map((option) => `<li${option.available ? '' : ' class="muted"'}><strong>${esc(option.label)}</strong> · ${esc(option.value)}${
+      option.note ? `<br><small class="muted">${esc(option.note)}</small>` : ''
+    }</li>`)
+    .join('');
+  const menu = options
+    ? `<p class="small" style="margin:14px 0 4px"><strong>Choose your next factor</strong> (any mix works)</p><ul class="guidance-list">${options}</ul>`
+    : '';
+  return `${nextLine}<ul class="guidance-list">${suggestions}</ul>${menu}`;
 }
 
 function renderNoWallet() {
@@ -253,6 +265,7 @@ function renderAssessment() {
   const requirementMet = Boolean(guidance.requirementMet);
   const requiredRating = guidance.requiredRating ?? data.request?.requiredRating ?? 0;
   const anchored = Boolean(data.didAnchored);
+  const declaration = data.optionalDeclaration || '';
   const approveDisabled = !requirementMet || !state.privateKey || state.busy || !anchored;
   const keyCallout = state.privateKey
     ? ''
@@ -261,7 +274,13 @@ function renderAssessment() {
       } <a href="/" target="_blank" rel="noopener">Open the BYOID wallet</a> to import your backup, then re-check.</div>`;
   const requirementCallout = requirementMet
     ? ''
-    : `<div class="demo-callout"><strong>Rating ${esc(requiredRating)} is required to approve.</strong> You currently have rating ${esc(data.rating)}. Add ${esc(guidance.factorsNeededForRequirement ?? '')} more factor(s), then re-check.</div>`;
+    : `<div class="demo-callout"><strong>Rating ${esc(requiredRating)} is required to approve.</strong> You currently have rating ${esc(data.rating)}. Add ${esc(guidance.factorsNeededForRequirement ?? '')} more point(s) with any of the factors under Guidance, then re-check.</div>`;
+  const declarationBox = declaration
+    ? `<label class="small" style="display:flex;gap:8px;align-items:flex-start;margin:12px 0">
+        <input type="checkbox" data-action="declare" ${state.declared ? 'checked' : ''} ${state.busy ? 'disabled' : ''} />
+        <span>Optional: also sign <em>&ldquo;${esc(declaration)}&rdquo;</em><br><span class="muted">Signed statement only. It is not a check that you are human, adds 0 points and is not needed to approve. If you tick it, the app is told you declared it yourself.</span></span>
+      </label>`
+    : '';
   const anchoredCallout = anchored
     ? ''
     : `<div class="demo-callout"><strong>DID not anchored.</strong> ${
@@ -292,14 +311,15 @@ function renderAssessment() {
           </p>
           <div class="trust-now">
             <span class="rating-value">${esc(data.rating)}</span>
-            <span class="muted">/ 4 trust rating · ${esc(data.factorCount)} counted factor(s) · requires ${esc(requiredRating)}</span>
+            <span class="muted">/ 4 trust rating · ${esc(data.factorValue ?? data.factorCount)} point(s) from ${esc(data.factorCount)} factor(s) · requires ${esc(requiredRating)}</span>
           </div>
           <div class="info-box">
             <h4>What will be shared</h4>
             <ul>
               <li>Your DID: <span class="mono-inline">${esc(data.did)}</span></li>
               <li>Trust rating: <strong>${esc(data.rating)} / 4</strong> (server-computed)</li>
-              <li>Factor count: <strong>${esc(data.factorCount)}</strong></li>
+              <li>Factor count and points: <strong>${esc(data.factorCount)}</strong> factor(s), <strong>${esc(data.factorValue ?? data.factorCount)}</strong> point(s)</li>
+              ${state.declared ? '<li>That you declared yourself human (self-declared, unverified)</li>' : ''}
               <li>Nothing else: no handles, emails, provider tokens or factor details</li>
             </ul>
           </div>
@@ -307,6 +327,7 @@ function renderAssessment() {
           ${anchoredCallout}
           ${requirementCallout}
           ${actionError}
+          ${declarationBox}
           <div class="card-actions connect-actions">
             <button class="btn btn-accent" type="button" data-action="approve" ${approveDisabled ? 'disabled' : ''}>${approveLabel}</button>
             <button class="btn btn-secondary" type="button" data-action="deny" ${state.busy ? 'disabled' : ''}>Deny</button>
@@ -319,14 +340,14 @@ function renderAssessment() {
             <div><p class="eyebrow">Trust rating</p><h2>Where you sit on the ladder</h2></div>
             <span class="badge badge-accent">Rating ${esc(data.rating)}</span>
           </div>
-          <p class="card-lede">The server computes this rating from your anchored DID log. Thresholds are 2, 4, 8 and 16 factors.</p>
+          <p class="card-lede">The server computes this rating from your anchored DID log. Each factor is worth points (most are worth 1; an established, active account is worth 2; an account under 30 days old waits). Thresholds are 2, 4, 8 and 16 points.</p>
           ${renderLadder(data)}
         </div>
       </div>
       <div class="stack">
         <div class="card">
           <div class="card-head">
-            <div><p class="eyebrow">Evidence</p><h2>Counted factors (${esc(data.factorCount)})</h2></div>
+            <div><p class="eyebrow">Evidence</p><h2>Counted factors (${esc(data.factorCount)}, ${esc(data.factorValue ?? data.factorCount)} points)</h2></div>
           </div>
           ${renderFactors(data)}
           ${renderIgnored(data)}
@@ -373,12 +394,16 @@ async function approve() {
   state.actionError = null;
   render();
   try {
-    const bytes = utf8(canonicalize(state.data.consent));
+    const declared = Boolean(state.declared && state.data.optionalDeclaration);
+    const signed = declared
+      ? { ...state.data.consent, declaration: state.data.optionalDeclaration }
+      : state.data.consent;
+    const bytes = utf8(canonicalize(signed));
     const signature = b64url(await signEs256(state.privateKey, bytes));
     const response = await fetch('/api/oauth/approve', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ consentId: state.data.consentId, signature }),
+      body: JSON.stringify({ consentId: state.data.consentId, signature, declared }),
     });
     const result = await response.json().catch(() => null);
     if (!response.ok) {
@@ -441,6 +466,9 @@ root.addEventListener('click', async (event) => {
     await approve();
   } else if (action === 'deny') {
     await deny();
+  } else if (action === 'declare') {
+    state.declared = Boolean(target.checked);
+    render();
   }
 });
 

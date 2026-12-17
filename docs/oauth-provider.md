@@ -18,7 +18,11 @@ the code (PKCE) for a signed ID token containing the DID and the trust rating.
 The rating is computed only on the server from the canonical anchored DID log.
 Clients never compute it for an authorization decision.
 
-| Rating | Factors | Label |
+The ladder counts **points**, not factors: each counted factor is worth
+points by the rules in [factors.md](factors.md), and the rating comes from the
+total.
+
+| Rating | Points | Label |
 | --- | --- | --- |
 | 0 | 0–1 | Unrated |
 | 1 | 2–3 | Starter |
@@ -26,7 +30,7 @@ Clients never compute it for an authorization decision.
 | 3 | 8–15 | Trusted |
 | 4 | 16+ | Highly trusted |
 
-Thresholds are 2, 4, 8 and 16 factors. Factors available today:
+Thresholds are 2, 4, 8 and 16 points. Factors available today:
 
 1. **Verified linked public-provider account** — one factor per distinct
    `(provider, subjectHash)` pair in `resolution.links` from
@@ -42,7 +46,15 @@ Thresholds are 2, 4, 8 and 16 factors. Factors available today:
    - `payload.provider` and `payload.providerSubjectHash` match the link;
    - `sha256(attestation) === link.attestationHash`;
    - `payload.demo !== true`.
-2. **REV proof card** — one factor when a card for this DID at
+
+   It is worth 1 point, with two exceptions decided by the coarse signals the
+   agent attests (`accountCreatedMonth`, `accountActivity`; today only GitHub
+   reports them): an account under 30 days old is worth 0 and is listed under
+   `ignored` with `reason: "account-too-new"` until it is old enough, and an
+   account at least 2 years old with public activity (10+ public repos and
+   followers combined) is worth 2. Age is measured from the end of the creation
+   month, so it is never overstated.
+2. **REV proof card** (1 point) — one factor when a card for this DID at
    `byoid:rev:<address>` verifies with `public/rev-proof.js` `verifyProofCard`
    against the resolved DID and the current agent key. A valid card counts once
    no matter how many provider proofs it lists. The DID log must be valid and
@@ -57,7 +69,8 @@ link is demo evidence, so a fresh demo wallet has rating 0; a sample app asking
 for rating 1 cannot be approved until real factors exist (for example a REV
 proof card plus one live provider link, or two distinct live provider links).
 
-No other factor types exist yet. MRE/risk scoring and credentials or
+No other factor types exist yet; `guidance.options` lists the planned ones
+(passkeys, peer vouching, recovery guardians) with a value of "planned". MRE/risk scoring and credentials or
 attestations as trust factors are future work; see the roadmap and issue #11.
 
 `POST /api/oauth/assess` returns:
@@ -67,12 +80,13 @@ attestations as trust factors are future work; see the roadmap and issue #11.
 | `did` | The assessed `did:byoid` |
 | `didAnchored`, `didDeactivated` | Whether the DID log resolved as valid/anchored and whether it is deactivated |
 | `factorCount` | Number of counted factors |
+| `factorValue` | Total points of the counted factors; the ladder applies to this |
 | `rating` | Server-computed rating, 0–4 |
 | `ladder` | `[{ rating, minFactors, maxFactors, label }]` for display |
-| `factors` | Counted factors: provider `{ provider, subjectHash, attestationHash, linkedAt, eventId, label }` or REV `{ address, label }` |
+| `factors` | Counted factors: provider `{ provider, subjectHash, attestationHash, linkedAt, eventId, label, value, valueBasis, accountCreatedMonth, accountActivity }` or REV `{ address, label, value, valueBasis }` |
 | `ignored` | Uncounted links/evidence with `reason`, `demo` and a human `label`; demo links use `reason: "demo"`, `label: "demo, not counted"` |
 | `revProof` | `{ address, counted, reason, cardsChecked }` for the supplied REV address |
-| `guidance` | `{ requiredRating, requirementMet, nextRating, nextThreshold, factorsNeeded, factorsNeededForRequirement, suggestions[] }` |
+| `guidance` | `{ requiredRating, requirementMet, nextRating, nextThreshold, factorsNeeded, factorsNeededForRequirement, suggestions[], options[] }`; `factorsNeeded*` are in points, and `options` is every factor kind the person can choose next with its value |
 | `client` | `{ clientId, name }` from the registry |
 | `request` | Normalised `{ redirectUri, state, scope, requiredRating }` |
 | `consentId`, `consent`, `consentExpiresAt` | The single-use consent id, the canonical consent object the page signs, and its ISO expiry |
@@ -124,7 +138,7 @@ Discovery is `issuer = PUBLIC_URL` and endpoints are under `PUBLIC_URL`.
 ["authorization_code"]`, `code_challenge_methods_supported: ["S256"]`,
 `id_token_signing_alg_values_supported: ["ES256"]`, `scopes_supported:
 ["openid"]`, `token_endpoint_auth_methods_supported: ["none"]`,
-`claims_supported: ["sub","iss","aud","exp","iat","byoid_trust","byoid_factors"]`. A
+`claims_supported: ["sub","iss","aud","exp","iat","byoid_trust","byoid_factors","byoid_points","byoid_self_declared_human"]`. A
 `byoid_trust` extension object documents the `byoid_trust` minimum-rating
 parameter (0–4) and the 2/4/8/16 thresholds.
 
@@ -178,7 +192,7 @@ signs `utf8(canonicalize(consent))` with the DID P-256 private key and posts
 
 ```json
 {
-  "v": 1,
+  "v": 2,
   "type": "byoid.oauth.consent",
   "consentId": "<32 random bytes, base64url>",
   "clientId": "byoid-connect-demo",
@@ -191,10 +205,20 @@ signs `utf8(canonicalize(consent))` with the DID P-256 private key and posts
   "did": "did:byoid:z…",
   "rating": 1,
   "factorCount": 3,
+  "factorValue": 3,
   "issuedAt": 1767225600,
   "expiresAt": 1767226200
 }
 ```
+
+**The optional human declaration.** Assess also returns `optionalDeclaration`.
+The connect page shows it as an unticked checkbox and Approve does not depend
+on it. If the person ticks it, the page signs `{ ...consent, declaration }`
+instead of the consent alone and posts `declared: true`; the server verifies
+the signature over exactly that object, and the ID token then carries
+`byoid_self_declared_human: true`. It is self-declared and unverified (a script
+holding the key can sign it too) and adds no points. See
+[factors.md](factors.md#the-i-am-human-declaration).
 
 The server verifies the signature against the DID's resolved
 `publicKeyJwk` (from the valid, anchored, non-deactivated DID log). A third
@@ -256,6 +280,8 @@ Claims:
 | `iat`, `exp` | Issued at / issued at + 3600 seconds |
 | `byoid_trust` | Server-computed rating 0–4 |
 | `byoid_factors` | Counted factor count |
+| `byoid_points` | Total points of the counted factors (the rating is computed from this) |
+| `byoid_self_declared_human` | Present and `true` only if the person chose to sign the optional declaration with the consent; self-declared, not verified, 0 points |
 
 `access_token` is an opaque random bearer token reserved for a future
 protected-resource / userinfo endpoint; no resource endpoint consumes it in

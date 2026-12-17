@@ -277,6 +277,10 @@ export async function fetchProfile(provider, tokens, { fetchImpl = fetch } = {})
       email,
       emailVerified,
       avatarUrl: user.avatar_url || null,
+      // Account age and public activity give the factor its value (src/factor-value.js).
+      accountCreatedAt: typeof user.created_at === 'string' ? user.created_at : null,
+      publicRepos: Number.isFinite(user.public_repos) ? user.public_repos : null,
+      followers: Number.isFinite(user.followers) ? user.followers : null,
     };
   }
 

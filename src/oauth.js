@@ -41,7 +41,16 @@ export const MAX_CONSENTS = 10_000;
 export const MAX_CODES = 10_000;
 
 const CONSENT_TYPE = 'byoid.oauth.consent';
-const CONSENT_VERSION = 1;
+const CONSENT_VERSION = 2;
+
+// An optional statement the person may sign along with the consent. Approval
+// never requires it. When the person ticks it, the connect page signs
+// { ...consent, declaration } and sends declared: true; the ID token then says
+// byoid_self_declared_human: true, and omits the claim otherwise. It is not
+// proof of personhood (a script holding the key can sign it too), so it adds 0
+// points. It is a signed, attributable statement only. See docs/factors.md.
+export const HUMAN_DECLARATION =
+  'I am a human being, I am approving this myself, and this DID is mine.';
 const PKCE_CHALLENGE_RE = /^[A-Za-z0-9_-]{43,128}$/;
 const PKCE_VERIFIER_RE = /^[A-Za-z0-9\-._~]{43,128}$/;
 
@@ -189,14 +198,31 @@ export function createOAuthProvider({
     id_token_signing_alg_values_supported: ['ES256'],
     scopes_supported: [...SUPPORTED_SCOPES],
     token_endpoint_auth_methods_supported: ['none'],
-    claims_supported: ['sub', 'iss', 'aud', 'exp', 'iat', 'byoid_trust', 'byoid_factors'],
+    claims_supported: [
+      'sub',
+      'iss',
+      'aud',
+      'exp',
+      'iat',
+      'byoid_trust',
+      'byoid_factors',
+      'byoid_points',
+      'byoid_self_declared_human',
+    ],
     subject_types_supported: ['public'],
     byoid_trust: {
       authorize_parameter: 'byoid_trust',
       min_rating: 0,
       max_rating: 4,
       thresholds: [2, 4, 8, 16],
-      id_token_claims: ['byoid_trust', 'byoid_factors'],
+      id_token_claims: ['byoid_trust', 'byoid_factors', 'byoid_points', 'byoid_self_declared_human'],
+      thresholds_apply_to: 'points',
+      optional_declaration: {
+        text: HUMAN_DECLARATION,
+        claim: 'byoid_self_declared_human',
+        verified: false,
+        points: 0,
+      },
       demo_links_count: false,
     },
   };
@@ -333,6 +359,7 @@ export function createOAuthProvider({
       revAddress,
       revCards,
       requiredRating: request.requiredRating,
+      nowMs: now(),
     });
 
     const nowMs = now();
@@ -356,6 +383,7 @@ export function createOAuthProvider({
       did,
       rating: assessment.rating,
       factorCount: assessment.factorCount,
+      factorValue: assessment.factorValue,
       issuedAt,
       expiresAt,
     };
@@ -368,6 +396,7 @@ export function createOAuthProvider({
       used: false,
       rating: assessment.rating,
       factorCount: assessment.factorCount,
+      factorValue: assessment.factorValue,
     });
 
     return {
@@ -382,6 +411,7 @@ export function createOAuthProvider({
       didAnchored: assessment.didAnchored,
       didDeactivated: assessment.didDeactivated,
       factorCount: assessment.factorCount,
+      factorValue: assessment.factorValue,
       rating: assessment.rating,
       ladder: assessment.ladder,
       factors: assessment.factors,
@@ -390,6 +420,7 @@ export function createOAuthProvider({
       guidance: assessment.guidance,
       consentId,
       consent,
+      optionalDeclaration: HUMAN_DECLARATION,
       consentExpiresAt: new Date(nowMs + consentTtlMs).toISOString(),
     };
   }
@@ -446,7 +477,11 @@ export function createOAuthProvider({
     } catch {
       throw new HttpError(400, 'invalid-signature', 'the consent signature is not valid base64url');
     }
-    const consentBytes = utf8(canonicalize(record.consent));
+    // With declared: true the signature must cover the consent plus the
+    // declaration text, so the claim is only ever issued for a signed statement.
+    const declared = body.declared === true;
+    const signed = declared ? { ...record.consent, declaration: HUMAN_DECLARATION } : record.consent;
+    const consentBytes = utf8(canonicalize(signed));
     const verified = await verifyEs256(resolution.publicKeyJwk, consentBytes, signatureBytes);
     if (!verified) {
       throw new HttpError(
@@ -481,6 +516,8 @@ export function createOAuthProvider({
       did: record.consent.did,
       rating: record.rating,
       factorCount: record.factorCount,
+      factorValue: record.factorValue,
+      declared,
     });
 
     return {
@@ -569,7 +606,11 @@ export function createOAuthProvider({
       exp: issuedAt + idTokenTtlSeconds,
       byoid_trust: record.rating,
       byoid_factors: record.factorCount,
+      byoid_points: record.factorValue,
     };
+    // Present only when the DID key signed HUMAN_DECLARATION with the consent.
+    // Self-declared: not verified and worth 0 points.
+    if (record.declared) claims.byoid_self_declared_human = true;
     const idToken = await jwsSign(agent.privateJwk, agent.kid, claims);
     const accessToken = randomBase64Url(32);
 

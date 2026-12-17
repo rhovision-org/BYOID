@@ -4,15 +4,19 @@
 // DID log and that verify against the current BYOID agent key:
 //
 //   * one factor for each distinct verified linked public-provider account,
-//     distinct by (provider, subjectHash);
-//   * one factor for a valid REV proof card binding the DID to a REV address.
+//     distinct by (provider, subjectHash), worth 0, 1 or 2 by the account's
+//     age and activity (src/factor-value.js);
+//   * one factor for a valid REV proof card binding the DID to a REV address,
+//     worth 1.
 //
 // Demo attestations (payload.demo === true) are reported as ignored and never
-// count. The rating ladder is 2 / 4 / 8 / 16 factors -> ratings 1 / 2 / 3 / 4.
+// count. The rating ladder applies to the total factor value:
+// 2 / 4 / 8 / 16 -> ratings 1 / 2 / 3 / 4. The rules are in docs/factors.md.
 
 import { jwsVerify, sha256B64url } from './crypto.js';
 import { isRevAddress } from '../public/shared.js';
 import { verifyProofCard } from '../public/rev-proof.js';
+import { providerFactorValue } from './factor-value.js';
 
 export const RATING_THRESHOLDS = Object.freeze([2, 4, 8, 16]);
 
@@ -24,7 +28,7 @@ export const RATING_LABELS = Object.freeze({
   4: 'Highly trusted',
 });
 
-/** Map a factor count onto the rating ladder: 0-1 -> 0, 2-3 -> 1, 4-7 -> 2, 8-15 -> 3, 16+ -> 4. */
+/** Map a total factor value onto the rating ladder: 0-1 -> 0, 2-3 -> 1, 4-7 -> 2, 8-15 -> 3, 16+ -> 4. */
 export function ratingForFactors(factorCount) {
   const count = Number.isFinite(factorCount) ? Math.max(0, Math.floor(factorCount)) : 0;
   let rating = 0;
@@ -56,20 +60,51 @@ function factorThresholdForRating(rating) {
   return RATING_THRESHOLDS[Math.min(rating, RATING_THRESHOLDS.length) - 1];
 }
 
+/**
+ * Every kind of factor a person can choose from next, with what it is worth.
+ * People pick the factors that suit them; nothing on this list is mandatory.
+ * Planned kinds are listed so the person can see where the ladder goes; they
+ * are worth 0 until they ship.
+ */
+export function factorOptions({ revCounted = false, tooNew = 0 } = {}) {
+  return [
+    {
+      id: 'provider',
+      label: 'Link another account (Google, GitHub, Facebook or Apple)',
+      value: '1 each; a GitHub account 2+ years old with public activity is worth 2',
+      available: true,
+      note: tooNew > 0
+        ? 'Accounts under 30 days old are shown but count only once they are older.'
+        : 'Each distinct account counts, including a second account on the same provider.',
+    },
+    {
+      id: 'rev',
+      label: 'Publish a REV proof card',
+      value: '1',
+      available: !revCounted,
+      note: revCounted ? 'Already counted.' : 'Binds a REV address to this DID, signed by both keys.',
+    },
+    { id: 'passkey', label: 'Protect your key with a passkey', value: 'planned (#10)', available: false, note: 'Also helps you recover access.' },
+    { id: 'peer', label: 'Get vouched for by people who know you', value: 'planned (#9)', available: false, note: 'Weighted by the vouchers\' own standing.' },
+    { id: 'guardians', label: 'Name recovery guardians', value: 'planned (#3)', available: false, note: 'Lets people you trust restore your identity.' },
+  ];
+}
+
 function buildGuidance({
   rating,
-  factorCount,
+  factorValue,
   requiredRating,
   resolutionValid,
   deactivated,
   demoIgnored,
   revCounted,
+  tooNew,
 }) {
   const threshold = nextThreshold(rating);
   const nextRating = threshold === null ? null : rating + 1;
-  const factorsNeeded = threshold === null ? 0 : Math.max(0, threshold - factorCount);
+  const factorsNeeded = threshold === null ? 0 : Math.max(0, threshold - factorValue);
   const targetThreshold = factorThresholdForRating(requiredRating);
-  const factorsNeededForRequirement = rating >= requiredRating ? 0 : Math.max(0, targetThreshold - factorCount);
+  const factorsNeededForRequirement = rating >= requiredRating ? 0 : Math.max(0, targetThreshold - factorValue);
   const requirementMet = rating >= requiredRating;
   const suggestions = [];
 
@@ -83,11 +118,16 @@ function buildGuidance({
     suggestions.push('Your rating is 4, the highest level on the ladder.');
   } else {
     suggestions.push(
-      `Add ${factorsNeeded} more factor${factorsNeeded === 1 ? '' : 's'} to reach rating ${nextRating} (${threshold} factors).`,
+      `Add ${factorsNeeded} more point${factorsNeeded === 1 ? '' : 's'} to reach rating ${nextRating} (${threshold} points). Choose any of the factors below.`,
     );
     suggestions.push(
-      'Link another verified public-provider account (Google, GitHub, Facebook or Apple); each distinct account adds 1 factor.',
+      'Link another verified public-provider account (Google, GitHub, Facebook or Apple); each distinct account adds 1, and an established, active GitHub account adds 2.',
     );
+    if (tooNew > 0) {
+      suggestions.push(
+        `${tooNew} linked account${tooNew === 1 ? ' is' : 's are'} under 30 days old and will count once older.`,
+      );
+    }
     if (!revCounted) {
       suggestions.push('Publish a REV proof card binding a REV address to this DID (1 factor).');
     }
@@ -112,6 +152,7 @@ function buildGuidance({
     factorsNeeded,
     factorsNeededForRequirement,
     suggestions,
+    options: factorOptions({ revCounted, tooNew }),
   };
 }
 
@@ -144,6 +185,7 @@ async function verifyAttestationForLink({ agent, compact, did, link }) {
  * @param {string|null} [options.revAddress] REV address named by the wallet's proof card
  * @param {object[]} [options.revCards]      parsed proof cards read from byoid:rev:<address>
  * @param {number} [options.requiredRating]  minimum rating requested by the relying app
+ * @param {number} [options.nowMs]           clock used to age provider accounts
  */
 export async function evaluateTrust({
   did,
@@ -153,6 +195,7 @@ export async function evaluateTrust({
   revAddress = null,
   revCards = [],
   requiredRating = 0,
+  nowMs = Date.now(),
 } = {}) {
   const deactivated = Boolean(resolution?.status?.deactivated);
   const resolutionValid = Boolean(
@@ -215,7 +258,24 @@ export async function evaluateTrust({
       }
       if (countedKeys.has(key)) continue;
       countedKeys.add(key);
-      counted.push({ ...base, label: `${link.provider} account` });
+      const worth = providerFactorValue(verified.payload, nowMs);
+      const valued = {
+        ...base,
+        value: worth.value,
+        valueBasis: worth.basis,
+        accountCreatedMonth: verified.payload.accountCreatedMonth ?? null,
+        accountActivity: worth.activity,
+      };
+      if (worth.value === 0) {
+        ignored.push({
+          ...valued,
+          reason: worth.reason,
+          demo: false,
+          label: 'account under 30 days old, not counted yet',
+        });
+        continue;
+      }
+      counted.push({ ...valued, label: `${link.provider} account` });
     }
   }
 
@@ -246,7 +306,13 @@ export async function evaluateTrust({
     }
     if (validCard) {
       rev.counted = true;
-      counted.push({ type: 'rev', address: revTarget, label: 'REV proof card' });
+      counted.push({
+        type: 'rev',
+        address: revTarget,
+        label: 'REV proof card',
+        value: 1,
+        valueBasis: 'REV proof card signed by the DID key and the REV key',
+      });
     } else if (matching.length) {
       rev.reason = 'card-invalid';
     } else {
@@ -255,11 +321,14 @@ export async function evaluateTrust({
   }
 
   const factorCount = counted.length;
-  const rating = ratingForFactors(factorCount);
+  const factorValue = counted.reduce((sum, factor) => sum + factor.value, 0);
+  const rating = ratingForFactors(factorValue);
   const demoIgnored = ignored.filter((entry) => entry.reason === 'demo').length;
+  const tooNew = ignored.filter((entry) => entry.reason === 'account-too-new').length;
   const guidance = buildGuidance({
     rating,
-    factorCount,
+    factorValue,
+    tooNew,
     requiredRating: Number.isInteger(requiredRating) ? requiredRating : 0,
     resolutionValid,
     deactivated,
@@ -272,6 +341,7 @@ export async function evaluateTrust({
     didAnchored: resolutionValid,
     didDeactivated: deactivated,
     factorCount,
+    factorValue,
     rating,
     ladder: ratingLadder(),
     factors: counted,

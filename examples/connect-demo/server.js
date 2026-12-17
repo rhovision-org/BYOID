@@ -149,6 +149,8 @@ function resultPage(payload, requiredRating) {
         <dt>Trust rating (byoid_trust)</dt><dd>${esc(payload.byoid_trust)}</dd>
         <dt>Requested minimum</dt><dd>${esc(requiredRating)}</dd>
         <dt>Factor count (byoid_factors)</dt><dd>${esc(payload.byoid_factors)}</dd>
+        <dt>Points (byoid_points)</dt><dd>${esc(payload.byoid_points ?? payload.byoid_factors)}</dd>
+        <dt>Self-declared human, unverified (byoid_self_declared_human)</dt><dd>${esc(payload.byoid_self_declared_human === true ? 'yes' : 'not declared')}</dd>
         <dt>Issuer (iss)</dt><dd>${esc(payload.iss)}</dd>
         <dt>Audience (aud)</dt><dd>${esc(payload.aud)}</dd>
         <dt>Issued (iat)</dt><dd>${esc(issued)}</dd>

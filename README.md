@@ -100,6 +100,7 @@ OAuth needs a server to hold client secrets and sign attestations.
     [`examples/connect-demo/`](examples/connect-demo/).
 
 Roadmap: [ROADMAP.md](ROADMAP.md) ·
+Factor and trust rules: [docs/factors.md](docs/factors.md) ·
 Decisions: [DECISIONS.md](DECISIONS.md) ·
 Design notes: [architecture](docs/architecture.md) ·
 [DID method draft](docs/did-method.md) ·
@@ -107,6 +108,7 @@ Design notes: [architecture](docs/architecture.md) ·
 [Connect with BYOID (OAuth/OIDC provider)](docs/oauth-provider.md) ·
 [REV proof cards](docs/rev-proofs.md) ·
 [Rholang contract plan](docs/contracts.md) ·
+[Notary receipts](docs/notary.md) ·
 [Deploy on rhobot-2](docs/deploy-rhobot.md).
 
 ## Getting Started
@@ -116,7 +118,7 @@ Contributions, issues, and discussions are welcome.
 
 ## License
 
-To be determined (likely a permissive open-source license such as Apache 2.0 or MIT).
+BYOID is licensed under the [Apache License, Version 2.0](LICENSE).
 
 ---
 
