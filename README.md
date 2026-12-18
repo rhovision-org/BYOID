@@ -55,8 +55,9 @@ The Node app performs live anchor reads and writes against the rholo playground.
 ```bash
 npm install
 npm start          # http://127.0.0.1:3000
-npm test           # 31 unit tests
+npm test           # 66 unit/HTTP tests
 npm run oauth:check
+npm run example:connect   # sample relying app on http://127.0.0.1:4321 (needs npm start)
 ```
 
 No credentials are required. Google, GitHub, Facebook and Apple run in demo mode
@@ -89,14 +90,25 @@ OAuth needs a server to hold client secrets and sign attestations.
    Chain tab can publish a card and look up a REV address or DID.
 9. A **Report a bug / request a feature** link in the help dialog that opens the
    community issue tracker.
+10. **Connect with BYOID (first increment).** BYOID acts as an OAuth 2.0 /
+    OpenID Connect provider for relying apps. An app requests a minimum trust
+    rating (0–4 over the 2/4/8/16 factor ladder); BYOID shows the person's
+    server-computed rating, counted factors and guidance, and approval requires
+    a signature by the DID key kept in the browser. Demo provider links are
+    shown as ignored ("demo, not counted") and never raise the rating. See
+    [Connect with BYOID](docs/oauth-provider.md) and the sample app in
+    [`examples/connect-demo/`](examples/connect-demo/).
 
 Roadmap: [ROADMAP.md](ROADMAP.md) ·
+Factor and trust rules: [docs/factors.md](docs/factors.md) ·
 Decisions: [DECISIONS.md](DECISIONS.md) ·
 Design notes: [architecture](docs/architecture.md) ·
 [DID method draft](docs/did-method.md) ·
 [Live OAuth setup](docs/oauth.md) ·
+[Connect with BYOID (OAuth/OIDC provider)](docs/oauth-provider.md) ·
 [REV proof cards](docs/rev-proofs.md) ·
 [Rholang contract plan](docs/contracts.md) ·
+[Notary receipts](docs/notary.md) ·
 [Deploy on rhobot-2](docs/deploy-rhobot.md).
 
 ## Getting Started
@@ -106,7 +118,7 @@ Contributions, issues, and discussions are welcome.
 
 ## License
 
-To be determined (likely a permissive open-source license such as Apache 2.0 or MIT).
+BYOID is licensed under the [Apache License, Version 2.0](LICENSE).
 
 ---
 

@@ -1,6 +1,7 @@
 {
   "name": "byoid-poc",
   "version": "0.1.0",
+  "license": "Apache-2.0",
   "private": true,
   "type": "module",
   "description": "BYOID — self-sovereign identity POC anchored on the rholo playground, with Google/GitHub/Facebook linking.",
@@ -12,7 +13,8 @@
     "dev": "node --watch src/server.js",
     "test": "node --test",
     "oauth:check": "node scripts/oauth-check.js",
-    "deploy:registry": "node scripts/deploy-rev-registry.js"
+    "deploy:registry": "node scripts/deploy-rev-registry.js",
+    "example:connect": "node examples/connect-demo/server.js"
   },
   "dependencies": {
     "@noble/curves": "1.9.7",
