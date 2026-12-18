@@ -642,6 +642,7 @@ export function createStaticBackend({
     let submitted = null;
     let executed = null;
     let term = null;
+    let stillPending = null;
 
     if (uri && revKey?.address === address) {
       try {
@@ -649,6 +650,12 @@ export function createStaticBackend({
         term = publishProgram(uri, address, value);
         submitted = await owner.submitDeploy(term);
         executed = await owner.waitForDeploy(submitted.deployId);
+        if (executed.state !== 'success' && executed.state !== 'error') {
+          // Submitted but not settled: it may still land, and it already
+          // writes the direct name. A fallback deploy now would pay twice.
+          stillPending = submitted.deployId;
+          throw new Error(`the deploy has not finished: ${executed.error || executed.state}`);
+        }
         if (executed.state !== 'success') {
           throw new Error(`the deploy did not execute: ${executed.error || executed.state}`);
         }
@@ -657,6 +664,14 @@ export function createStaticBackend({
           ? { status: 'refused', uri, error: refusal }
           : { status: 'indexed', uri, error: null };
       } catch (error) {
+        if (stillPending) {
+          throw new RholoWebError(
+            `The proof deploy was sent but has not landed yet (deploy ${stillPending.slice(0, 16)}…). ` +
+              'It may still land, so do not publish again now. Look the address up in a few minutes; ' +
+              'publish again only if the card is not there.',
+            { code: 'rev-proof-still-pending', body: JSON.stringify(executed) },
+          );
+        }
         registry = { status: 'failed', uri, error: error.message };
         submitted = null;
         executed = null;

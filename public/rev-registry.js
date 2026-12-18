@@ -117,6 +117,27 @@ const REFUSALS = [
   'no BYOID registry at',
 ];
 
+function isTrue(value) {
+  return value === true || value?.ExprBool?.data === true;
+}
+
+/**
+ * Whether a call's deploy result holds an answer {"ok": true, …}, in either the
+ * node's RhoExpr encoding ({ExprMap: {data: {ok: {ExprBool: …}}}}) or plain JSON.
+ */
+export function registryAccepted(deployResult) {
+  const seen = [deployResult];
+  while (seen.length) {
+    const value = seen.pop();
+    if (Array.isArray(value)) seen.push(...value);
+    else if (value && typeof value === 'object') {
+      if (Object.prototype.hasOwnProperty.call(value, 'ok') && isTrue(value.ok)) return true;
+      seen.push(...Object.values(value));
+    }
+  }
+  return false;
+}
+
 /** The refusal in a call's deploy result, or null when it was accepted. */
 export function registryRefusal(deployResult) {
   return strings(deployResult).find((text) => REFUSALS.some((prefix) => text.startsWith(prefix))) || null;

@@ -98,6 +98,18 @@ The v1 contract is still listening on `@"byoid:rev:registry"` on the
 playground. Nothing in BYOID calls it any more; its entries are not migrated,
 because each card is re-indexed the next time its owner publishes.
 
+**What a publish hands the registry.** A publish sends the deploy's
+`rho:rchain:deployerId` to the registry. On rholo that name also authorizes
+spending from the deployer's REV vault, so a publish trusts whatever code sits
+at the URI it calls. The registry passes the id only to `rho:rev:address`
+`fromDeployerId`, and the code at a registry URI cannot change. What keeps this
+safe is therefore the URI in
+[`public/rev-registry-uris.js`](../public/rev-registry-uris.js): change it only
+by running `scripts/deploy-rev-registry.js`, and review any edit to that file
+as you would a change to the contract. Because a publish is signed by the REV
+key, it is also sensible to keep only small balances on an address used for
+proof cards.
+
 ## Deploying the registry
 
 ```bash

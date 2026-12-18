@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 
 import { RholoClient } from '../src/rholo.js';
 import { loadOrCreateDeployerKey } from '../src/store.js';
-import { installedUri, readProgram, registryRefusal } from '../public/rev-registry.js';
+import { installedUri, readProgram, registryAccepted, registryRefusal } from '../public/rev-registry.js';
 import { REV_REGISTRY_URIS } from '../public/rev-registry-uris.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -43,14 +43,15 @@ const client = new RholoClient({
 });
 
 // Ask the recorded registry for a card that does not exist. A healthy v2
-// registry answers {"ok": true, "card": Nil}; anything else means reinstall.
+// registry answers {"ok": true, "card": Nil}; anything else, including a
+// result that merely contains the text "ok", means reinstall.
 async function probe(uri) {
   if (!uri) return false;
   try {
     const submitted = await client.submitDeploy(readProgram(uri, PROBE_ADDRESS));
     const executed = await client.waitForDeploy(submitted.deployId, { timeoutMs: 30_000 });
     if (executed.state !== 'success') return false;
-    return !registryRefusal(executed.result) && JSON.stringify(executed.result).includes('ok');
+    return !registryRefusal(executed.result) && registryAccepted(executed.result);
   } catch (error) {
     console.warn(`[registry] probe failed: ${error.message}`);
     return false;

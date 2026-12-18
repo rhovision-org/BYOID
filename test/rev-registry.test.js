@@ -4,6 +4,7 @@ import fs from 'node:fs';
 
 import {
   installedUri,
+  registryAccepted,
   publishProgram,
   readProgram,
   registryRefusal,
@@ -72,4 +73,13 @@ test('installedUri finds the URI in an install deploy result', () => {
   const result = [{ ExprList: { data: [{ ExprString: { data: 'installed' } }, { ExprUri: { data: URI } }] } }];
   assert.equal(installedUri(result), URI);
   assert.equal(installedUri([]), null);
+});
+
+test('registryAccepted wants an ok: true answer, not the text "ok"', () => {
+  assert.equal(registryAccepted([{ ExprMap: { data: { ok: { ExprBool: { data: true } }, card: {} } } }]), true);
+  assert.equal(registryAccepted([{ ok: true, card: null }]), true);
+  assert.equal(registryAccepted([{ ExprMap: { data: { ok: { ExprBool: { data: false } } } } }]), false);
+  assert.equal(registryAccepted([{ ExprString: { data: 'ok' } }]), false);
+  assert.equal(registryAccepted([{ ExprString: { data: 'looks ok to me' } }]), false);
+  assert.equal(registryAccepted([]), false);
 });
