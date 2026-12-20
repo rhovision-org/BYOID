@@ -16,6 +16,30 @@ Users should be able to:
 The original living design document is available here:  
 [BYOID Cooperatives current state (Google Doc)](https://docs.google.com/document/d/1S2ZCBFH_r8Qb8c2GNM6NsI9-JZZYhjDzwWTAKssFNCc/edit)
 
+## Part of the RhoVision collective intelligence
+
+RhoVision's vision is collective intelligence: autonomous people, and the bots that speak for them,
+thinking and deciding together with no central server, so that a group is smarter than any one of its
+members. **Autonomy is the key.** You own your identity, your story, your room and your vote; the
+collective is what forms between members who stay themselves. Joining it takes five moves:
+**make your bot**, **open your room**, **invite people**, **form groups**, and **query your groups**.
+[MyBot.md](https://github.com/rhovision-org/quantum-logical-framework/blob/main/MyBot.md#the-path-into-the-collective) walks through all five, starting with the bot.
+
+**Where BYOID fits:** autonomy starts with identity. BYOID is how each member stays themselves across the collective: one identity you own, carried into every room, group and app, so the group can tell its members apart and weigh what each one says.
+
+| Repository | Live | Its part in the collective |
+|---|---|---|
+| [quantum-os](https://github.com/rhovision-org/quantum-os) | [rhovision-org.github.io/quantum-os](https://rhovision-org.github.io/quantum-os/) | **Your room.** Peer-to-peer rooms where you invite people, form groups, poll and decide, with AI agents as members. Your bot runs here |
+| [quantum-logical-framework](https://github.com/rhovision-org/quantum-logical-framework) | [rhovision-org.github.io/quantum-logical-framework](https://rhovision-org.github.io/quantum-logical-framework/) | **The logic underneath**, machine-checked in Lean. Home of [MyBot.md](https://github.com/rhovision-org/quantum-logical-framework/blob/main/MyBot.md), the guide to making your bot |
+| [rhogov](https://github.com/rhovision-org/rhogov) | [rhovision-org.github.io/rhogov](https://rhovision-org.github.io/rhogov/) | **Groups that outlast a room**: membership, liquid democracy, trust and councils on chain |
+| [rholo](https://github.com/rhovision-org/rholo) | [rholo.org](https://rholo.org) | **The record**: the chain node that keeps what a group decides when it has to last. Opt-in; rooms work without it |
+| **BYOID** (this repository) | [rhovision-org.github.io/BYOID](https://rhovision-org.github.io/BYOID/) | **Your identity**, owned by you and carried into every room, group and app |
+| [rhobuilder](https://github.com/rhovision-org/rhobuilder) | [rhovision-org.github.io/rhobuilder](https://rhovision-org.github.io/rhobuilder/) | **Your group's apps**: design the new part of a rholo app and reuse what already exists |
+| [rhobuilder-studio](https://github.com/rhovision-org/rhobuilder-studio) | [rhovision-org.github.io/rhobuilder-studio](https://rhovision-org.github.io/rhobuilder-studio/) | **See an app design** and its races before anything is deployed, with no wallet |
+| [r-gen](https://github.com/rhovision-org/r-gen) | [rhovision-org.github.io/r-gen](https://rhovision-org.github.io/r-gen/) | **Work a community judges together**: claims, validations and provenance (CoEngineers and Ingenesist) |
+| [rhovision-org.github.io](https://github.com/rhovision-org/rhovision-org.github.io) | [rhovision-org.github.io](https://rhovision-org.github.io/) | **Rholang documentation**, the language the collective's contracts are written in |
+| [jimscarver.github.io](https://github.com/jimscarver/jimscarver.github.io) | [jimscarver.com](https://jimscarver.com/) | **Jim's site.** Talk to Jimbot, the first bot, at [jimscarver.com/talk](https://jimscarver.com/talk/) |
+
 ## Technical Direction
 
 - **DIDs on rholo**: Use [rholo](https://github.com/rhovision-org/rholo) (the Rust implementation of RChain / Rholang) as the substrate for decentralized identifiers. Rholo provides concurrent process execution, unforgeable names, capability-based security, and a content-addressed registry well-suited to self-sovereign identity.
