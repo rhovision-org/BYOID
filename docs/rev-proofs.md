@@ -89,6 +89,26 @@ deploy. The hosted server deploys with its own key, so it writes the direct
 name only. Without a registry URI for the network, the app writes the direct
 name only.
 
+What the app reports after a publish (`publishCardDeploys` in
+[`public/rev-registry.js`](../public/rev-registry.js)):
+
+- **Indexed** only when the registry answered `{"ok": true}`. A deploy that
+  succeeded with no answer, or with one the app cannot read, is reported as
+  **unconfirmed**: the direct name was written, the index may or may not hold
+  the card.
+- **Refused** with the contract's reason when it refused.
+- **Sent, not yet confirmed** when the deploy was sent (or may have reached the
+  node) but has not been seen to succeed or fail. It may still land, so the app
+  keeps its deploy ID, sends nothing in its place and asks you to look the
+  address up before publishing again.
+- The phlo-payer key writes the direct name instead only when the REV-key
+  deploy is known not to have written: it was refused before it was sent, or it
+  ran and failed.
+
+Lookups, in the browser and on the hosted server, still read the direct name,
+which anyone can write; they verify each card's signatures. The registry
+protects its own entry, not that lookup path.
+
 The direct name `byoid:rev:<address>` is not owner-only: any deploy can send to
 it, and a publish refused by the registry still writes it. Readers therefore
 verify every card's signatures, and only the registry entry is tied to the
@@ -116,6 +136,8 @@ proof cards.
 # Playground / testnet
 node scripts/deploy-rev-registry.js https://playground.rhobot.net
 node scripts/deploy-rev-registry.js https://testnet.rhobot.net
+# After a chain reset
+node scripts/deploy-rev-registry.js https://playground.rhobot.net --reinstall
 ```
 
 Deployment metadata is recorded in
@@ -124,11 +146,22 @@ read-only snapshot, so the contract cannot be deployed there; the direct
 `byoid:rev:<address>` cards are still readable if they were written on that
 chain.
 
-The script probes the recorded URI first and skips installation when the
-registry already answers. After an install it writes the new URI to
-`public/rev-registry-uris.js`; commit that file so the app uses it. If a network accepts the deploy into its pool but does not propose it,
-the script records the registry as unavailable and the app falls back to direct
-card names, which do not require a contract call.
+The script probes the recorded URI first and acts on what the probe
+establishes:
+
+- **The registry answers** `{"ok": true}`: nothing to do.
+- **The URI resolves to nothing**, there is no URI yet, or the chain's genesis
+  has changed since the URI was recorded (a reset; `--reinstall` says so by
+  hand): it installs a new registry.
+- **Anything else** (a probe that times out, a failed probe deploy, an answer it
+  cannot read): it keeps the recorded URI, records the status as `unknown` and
+  exits non-zero. A transient failure never replaces a working registry with a
+  fresh, empty one.
+
+An install deploy that is sent but does not settle is recorded as `unknown`
+with its deploy ID, and is not sent again. The script keeps
+`public/rev-registry-uris.js` and `contracts/deployments.json` in agreement:
+both carry the same URI, or neither does. Commit both so the app uses them.
 
 ## Privacy and threat model
 

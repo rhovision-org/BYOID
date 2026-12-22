@@ -226,3 +226,54 @@ test('RholoClient surface errors retain their code and status', async () => {
     return true;
   });
 });
+
+test('RholoWebClient marks a deploy POST with no HTTP answer as maybe submitted, keeping its signature', async () => {
+  const json = (body, status = 200) =>
+    new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+  const client = new web.RholoWebClient({
+    url: 'https://playground.invalid',
+    faucet: false,
+    deployer: { privateKeyHex: DEVNET_KEY },
+    logger: { info: () => {}, warn: () => {} },
+    fetchImpl: async (url) => {
+      const path = new URL(url).pathname;
+      if (path === '/api/v1/status') {
+        return json({ networkId: 'playground', shardId: '/playground', latestBlockNumber: 10, devMode: true });
+      }
+      if (path === '/api/v1/shards') return json({ shards: [] });
+      if (path === '/api/v1/deploy') throw new TypeError('socket hang up');
+      return json({ error: 'unexpected path' }, 500);
+    },
+  });
+  await assert.rejects(client.submitDeploy('Nil'), (error) => {
+    assert.equal(error.code, 'network');
+    assert.equal(error.maybeSubmitted, true);
+    assert.match(error.deployId, /^[0-9a-f]{100,}$/);
+    return true;
+  });
+});
+
+test('RholoWebClient does not mark a deploy the node answered with an HTTP error', async () => {
+  const json = (body, status = 200) =>
+    new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+  const client = new web.RholoWebClient({
+    url: 'https://playground.invalid',
+    faucet: false,
+    deployer: { privateKeyHex: DEVNET_KEY },
+    logger: { info: () => {}, warn: () => {} },
+    fetchImpl: async (url) => {
+      const path = new URL(url).pathname;
+      if (path === '/api/v1/status') {
+        return json({ networkId: 'playground', shardId: '/playground', latestBlockNumber: 10, devMode: true });
+      }
+      if (path === '/api/v1/shards') return json({ shards: [] });
+      if (path === '/api/v1/deploy') return json({ error: 'bad signature' }, 400);
+      return json({ error: 'unexpected path' }, 500);
+    },
+  });
+  await assert.rejects(client.submitDeploy('Nil'), (error) => {
+    assert.equal(error.code, 'http');
+    assert.equal(error.maybeSubmitted, undefined);
+    return true;
+  });
+});

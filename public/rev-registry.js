@@ -142,3 +142,127 @@ export function registryAccepted(deployResult) {
 export function registryRefusal(deployResult) {
   return strings(deployResult).find((text) => REFUSALS.some((prefix) => text.startsWith(prefix))) || null;
 }
+
+// A deploy whose outcome is not known yet: it was sent (or may have been) and
+// has not been seen to succeed or fail. It may still land, so nothing may be
+// sent in its place.
+function settled(executed) {
+  return executed?.state === 'success' || executed?.state === 'error';
+}
+
+/**
+ * Publish a proof card: index it in the registry with a deploy signed by the
+ * REV key (`owner`), or, when that is not possible, write the direct name alone
+ * with the phlo payer (`payer`). Both are clients with submitDeploy and
+ * waitForDeploy.
+ *
+ * The rules:
+ * - "indexed" needs the registry's own {"ok": true}. A deploy that succeeded
+ *   with no answer, or an answer this code cannot read, is "unconfirmed".
+ * - The payer writes only when the owner's deploy is known not to have
+ *   written: never sent, or sent and failed. An owner deploy that was sent
+ *   but has not settled, or whose submission may have reached the node, is
+ *   returned as pending with its deploy ID, and nothing else is sent.
+ *
+ * Answers {pending, submitted, executed, term, registry}. When pending is
+ * true, executed is the last poll (or null) and the caller must not retry.
+ */
+export async function publishCardDeploys({ uri, address, value, owner, payer, directTerm }) {
+  let registry = { status: uri ? 'pending' : 'not-installed', uri: uri || null, error: null, deployId: null };
+
+  if (uri && owner) {
+    const term = publishProgram(uri, address, value);
+    let submitted = null;
+    try {
+      submitted = await owner.submitDeploy(term);
+    } catch (error) {
+      if (error?.maybeSubmitted) {
+        return {
+          pending: true,
+          submitted: { deployId: error.deployId || null, term },
+          executed: null,
+          term,
+          registry: { ...registry, status: 'unconfirmed', deployId: error.deployId || null, error: error.message },
+        };
+      }
+      registry = { ...registry, status: 'failed', error: error?.message || String(error) };
+    }
+    if (submitted) {
+      const executed = await owner.waitForDeploy(submitted.deployId);
+      if (!settled(executed)) {
+        return {
+          pending: true,
+          submitted,
+          executed,
+          term,
+          registry: {
+            ...registry,
+            status: 'unconfirmed',
+            deployId: submitted.deployId,
+            error: `the deploy has not finished: ${executed?.error || executed?.state || 'no status'}`,
+          },
+        };
+      }
+      if (executed.state === 'success') {
+        const refusal = registryRefusal(executed.result);
+        const status = refusal ? 'refused' : registryAccepted(executed.result) ? 'indexed' : 'unconfirmed';
+        return {
+          pending: false,
+          submitted,
+          executed,
+          term,
+          registry: {
+            ...registry,
+            status,
+            deployId: submitted.deployId,
+            error: refusal || (status === 'unconfirmed' ? 'the registry did not answer {"ok": true}' : null),
+          },
+        };
+      }
+      // It ran and failed, so it wrote nothing: the fallback is safe.
+      registry = {
+        ...registry,
+        status: 'failed',
+        deployId: submitted.deployId,
+        error: `the deploy did not execute: ${executed.error || executed.state}`,
+      };
+    }
+  } else if (uri) {
+    registry = { ...registry, status: 'skipped', error: 'the REV key for this address is not in this browser' };
+  }
+
+  let submitted;
+  try {
+    submitted = await payer.submitDeploy(directTerm);
+  } catch (error) {
+    if (error?.maybeSubmitted) {
+      return {
+        pending: true,
+        submitted: { deployId: error.deployId || null, term: directTerm },
+        executed: null,
+        term: directTerm,
+        registry,
+      };
+    }
+    throw error;
+  }
+  const executed = await payer.waitForDeploy(submitted.deployId);
+  return { pending: !settled(executed), submitted, executed, term: directTerm, registry };
+}
+
+const NOT_INSTALLED = 'no BYOID registry at';
+
+/**
+ * What a read probe of a recorded registry URI established:
+ * - 'ok': the read deploy succeeded and the registry answered {"ok": true};
+ * - 'missing': the read deploy succeeded and the URI resolved to nothing;
+ * - 'unknown': anything else (a timeout, a failed deploy, no answer, an
+ *   answer this code cannot read, or a refusal from something at that URI).
+ * Only 'missing' justifies installing a new registry in place of the old one.
+ */
+export function probeVerdict(executed) {
+  if (executed?.state !== 'success') return 'unknown';
+  const refusal = registryRefusal(executed.result);
+  if (refusal) return refusal.startsWith(NOT_INSTALLED) ? 'missing' : 'unknown';
+  return registryAccepted(executed.result) ? 'ok' : 'unknown';
+}

@@ -4,6 +4,8 @@ import fs from 'node:fs';
 
 import {
   installedUri,
+  probeVerdict,
+  publishCardDeploys,
   registryAccepted,
   publishProgram,
   readProgram,
@@ -82,4 +84,146 @@ test('registryAccepted wants an ok: true answer, not the text "ok"', () => {
   assert.equal(registryAccepted([{ ExprString: { data: 'ok' } }]), false);
   assert.equal(registryAccepted([{ ExprString: { data: 'looks ok to me' } }]), false);
   assert.equal(registryAccepted([]), false);
+});
+
+// ── publishCardDeploys: what is reported, and when a second write is sent ──
+
+const VALUE = 'eyJ2IjoxfQ';
+const OK = [{ ExprMap: { data: { ok: { ExprBool: { data: true } } } } }];
+const REFUSED = [
+  {
+    ExprMap: {
+      data: {
+        ok: { ExprBool: { data: false } },
+        error: { ExprString: { data: 'only the key that owns this REV address may publish its card' } },
+      },
+    },
+  },
+];
+
+// A client that records what was submitted and answers each wait with the
+// next scripted outcome.
+function fakeClient(name, outcomes, { submitError = null } = {}) {
+  const sent = [];
+  return {
+    name,
+    sent,
+    async submitDeploy(term) {
+      if (submitError) throw submitError;
+      sent.push(term);
+      return { deployId: `${name}-${sent.length}`, term };
+    },
+    async waitForDeploy() {
+      return outcomes.shift();
+    },
+  };
+}
+
+const block = { blockHash: 'b', blockNumber: 7 };
+const success = (result) => ({ state: 'success', result, block });
+const publishArgs = (owner, payer) => ({
+  uri: URI,
+  address: ADDRESS,
+  value: VALUE,
+  owner,
+  payer,
+  directTerm: `@"byoid:rev:${ADDRESS}"!("${VALUE}")`,
+});
+
+test('indexed only on an explicit {"ok": true} from the registry', async () => {
+  const owner = fakeClient('owner', [success(OK)]);
+  const payer = fakeClient('payer', []);
+  const out = await publishCardDeploys(publishArgs(owner, payer));
+  assert.equal(out.pending, false);
+  assert.equal(out.registry.status, 'indexed');
+  assert.equal(payer.sent.length, 0);
+});
+
+test('an empty or malformed result is unconfirmed, not indexed', async () => {
+  for (const result of [[], undefined, [{ ExprString: { data: 'ok' } }], [{ ExprMap: { data: {} } }], 'garbage']) {
+    const owner = fakeClient('owner', [success(result)]);
+    const payer = fakeClient('payer', []);
+    const out = await publishCardDeploys(publishArgs(owner, payer));
+    assert.equal(out.registry.status, 'unconfirmed', JSON.stringify(result));
+    assert.equal(out.pending, false);
+    assert.equal(payer.sent.length, 0, 'the direct name was written by the owner deploy');
+  }
+});
+
+test('a refusal is reported as refused, with the contract\'s reason', async () => {
+  const owner = fakeClient('owner', [success(REFUSED)]);
+  const payer = fakeClient('payer', []);
+  const out = await publishCardDeploys(publishArgs(owner, payer));
+  assert.equal(out.registry.status, 'refused');
+  assert.match(out.registry.error, /only the key that owns/);
+  assert.equal(payer.sent.length, 0);
+});
+
+test('an accepted but pending owner deploy does not trigger a second submission', async () => {
+  for (const state of ['timeout', 'pending', 'unknown']) {
+    const owner = fakeClient('owner', [{ state, error: 'deploy did not finish' }]);
+    const payer = fakeClient('payer', [success([])]);
+    const out = await publishCardDeploys(publishArgs(owner, payer));
+    assert.equal(out.pending, true, state);
+    assert.equal(out.registry.status, 'unconfirmed');
+    assert.equal(out.registry.deployId, 'owner-1', 'the original deploy id is kept');
+    assert.equal(owner.sent.length, 1);
+    assert.equal(payer.sent.length, 0, `no fallback write after ${state}`);
+  }
+});
+
+test('a submission that may have reached the node is pending, with its signature as the id', async () => {
+  const error = Object.assign(new Error('cannot reach rholo'), { maybeSubmitted: true, deployId: 'sig-1' });
+  const owner = fakeClient('owner', [], { submitError: error });
+  const payer = fakeClient('payer', [success([])]);
+  const out = await publishCardDeploys(publishArgs(owner, payer));
+  assert.equal(out.pending, true);
+  assert.equal(out.registry.deployId, 'sig-1');
+  assert.equal(payer.sent.length, 0);
+});
+
+test('the payer writes the direct name only once the owner deploy is known not to have written', async () => {
+  // Ran and failed.
+  let owner = fakeClient('owner', [{ state: 'error', error: 'boom', block }]);
+  let payer = fakeClient('payer', [success([])]);
+  let out = await publishCardDeploys(publishArgs(owner, payer));
+  assert.equal(out.registry.status, 'failed');
+  assert.equal(payer.sent.length, 1);
+  assert.equal(out.pending, false);
+  // Refused before it was sent (an HTTP answer).
+  owner = fakeClient('owner', [], { submitError: Object.assign(new Error('HTTP 400'), { code: 'http' }) });
+  payer = fakeClient('payer', [success([])]);
+  out = await publishCardDeploys(publishArgs(owner, payer));
+  assert.equal(out.registry.status, 'failed');
+  assert.equal(payer.sent.length, 1);
+});
+
+test('without a URI or the owner key, only the direct name is written', async () => {
+  let payer = fakeClient('payer', [success([])]);
+  let out = await publishCardDeploys({ ...publishArgs(null, payer), uri: null });
+  assert.equal(out.registry.status, 'not-installed');
+  assert.equal(payer.sent.length, 1);
+  payer = fakeClient('payer', [success([])]);
+  out = await publishCardDeploys(publishArgs(null, payer));
+  assert.equal(out.registry.status, 'skipped');
+  assert.equal(payer.sent.length, 1);
+});
+
+test('a pending direct-name write is reported as pending, not as a failure', async () => {
+  const payer = fakeClient('payer', [{ state: 'timeout' }]);
+  const out = await publishCardDeploys({ ...publishArgs(null, payer), uri: null });
+  assert.equal(out.pending, true);
+  assert.equal(payer.sent.length, 1);
+});
+
+test('probeVerdict: only an explicit "not installed" justifies a new install', () => {
+  const missing = [{ ExprMap: { data: { ok: { ExprBool: { data: false } }, error: { ExprString: { data: `no BYOID registry at ${URI}` } } } } }];
+  assert.equal(probeVerdict(success(OK)), 'ok');
+  assert.equal(probeVerdict(success(missing)), 'missing');
+  assert.equal(probeVerdict(success([])), 'unknown');
+  assert.equal(probeVerdict(success([{ ExprString: { data: 'ok' } }])), 'unknown');
+  assert.equal(probeVerdict(success(REFUSED)), 'unknown');
+  assert.equal(probeVerdict({ state: 'timeout' }), 'unknown');
+  assert.equal(probeVerdict({ state: 'error', error: 'x' }), 'unknown');
+  assert.equal(probeVerdict(undefined), 'unknown');
 });

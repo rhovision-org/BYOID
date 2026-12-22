@@ -36,7 +36,7 @@ import {
 import { PROVIDER_CATALOG, PROVIDER_IDS } from './provider-catalog.js';
 import { DEFAULT_NODE, nodeUrl } from './nodes.js';
 import { RholoWebClient, RholoWebError } from './rholo-web.js';
-import { MAX_CARD_CHARS, publishProgram, registryRefusal, registryUriFor } from './rev-registry.js';
+import { MAX_CARD_CHARS, publishCardDeploys, registryUriFor } from './rev-registry.js';
 
 const WALLET_KEY = 'byoid.wallet.v1';
 const AGENT_ISSUER = 'byoid:agent';
@@ -638,58 +638,41 @@ export function createStaticBackend({
     const submittedAt = new Date().toISOString();
     const uri = registryUriFor(client.url);
     const revKey = uri ? await getRevKey() : null;
-    let registry = { status: uri ? 'pending' : 'not-installed', uri, error: null };
-    let submitted = null;
-    let executed = null;
-    let term = null;
-    let stillPending = null;
-
-    if (uri && revKey?.address === address) {
-      try {
-        const owner = new RholoWebClient({ url: client.url, faucet: true, logger: console, deployer: revKey });
-        term = publishProgram(uri, address, value);
-        submitted = await owner.submitDeploy(term);
-        executed = await owner.waitForDeploy(submitted.deployId);
-        if (executed.state !== 'success' && executed.state !== 'error') {
-          // Submitted but not settled: it may still land, and it already
-          // writes the direct name. A fallback deploy now would pay twice.
-          stillPending = submitted.deployId;
-          throw new Error(`the deploy has not finished: ${executed.error || executed.state}`);
-        }
-        if (executed.state !== 'success') {
-          throw new Error(`the deploy did not execute: ${executed.error || executed.state}`);
-        }
-        const refusal = registryRefusal(executed.result);
-        registry = refusal
-          ? { status: 'refused', uri, error: refusal }
-          : { status: 'indexed', uri, error: null };
-      } catch (error) {
-        if (stillPending) {
-          throw new RholoWebError(
-            `The proof deploy was sent but has not landed yet (deploy ${stillPending.slice(0, 16)}…). ` +
-              'It may still land, so do not publish again now. Look the address up in a few minutes; ' +
-              'publish again only if the card is not there.',
-            { code: 'rev-proof-still-pending', body: JSON.stringify(executed) },
-          );
-        }
-        registry = { status: 'failed', uri, error: error.message };
-        submitted = null;
-        executed = null;
-      }
-    } else if (uri) {
-      registry = { status: 'skipped', uri, error: 'the REV key for this address is not in this browser' };
+    const owner =
+      uri && revKey?.address === address
+        ? new RholoWebClient({ url: client.url, faucet: true, logger: console, deployer: revKey })
+        : null;
+    const { pending, submitted, executed, term, registry } = await publishCardDeploys({
+      uri,
+      address,
+      value,
+      owner,
+      payer: client,
+      directTerm: `@"${name}"!("${value}")`,
+    });
+    if (pending) {
+      // Sent, or possibly sent, and not settled. It may still land, so this
+      // is reported as unconfirmed and nothing is sent in its place.
+      return {
+        eventId: `rev:${address}`,
+        eventType: 'byoid.rev.proofs',
+        eventSeq: null,
+        name,
+        valueHash: await sha256B64url(value),
+        deployId: submitted?.deployId || null,
+        submittedAt,
+        confirmedAt: null,
+        pending: true,
+        status: executed?.state || 'unknown',
+        registry,
+        term,
+      };
     }
-
-    if (!executed) {
-      term = `@"${name}"!("${value}")`;
-      submitted = await client.submitDeploy(term);
-      executed = await client.waitForDeploy(submitted.deployId);
-      if (executed.state !== 'success') {
-        throw new RholoWebError(`the REV proof deploy did not execute: ${executed.error || executed.state}`, {
-          code: 'rev-proof-not-executed',
-          body: JSON.stringify(executed),
-        });
-      }
+    if (executed.state !== 'success') {
+      throw new RholoWebError(`the REV proof deploy did not execute: ${executed.error || executed.state}`, {
+        code: 'rev-proof-not-executed',
+        body: JSON.stringify(executed),
+      });
     }
     const block = executed.block;
     const observed = await client.getDataAtName(name, block.blockHash);

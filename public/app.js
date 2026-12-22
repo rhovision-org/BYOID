@@ -1169,6 +1169,9 @@ async function buildCurrentProofCard() {
 function registryNote(registry) {
   if (!registry || registry.status === 'not-installed') return '';
   if (registry.status === 'indexed') return ' It is also indexed in the registry contract.';
+  if (registry.status === 'unconfirmed') {
+    return ' The registry contract did not confirm the index, so it may or may not hold this card; lookups still find it at its public name.';
+  }
   if (registry.status === 'not-indexed') {
     return ' This server cannot index it in the registry contract, because only your REV key may do that; lookups still find it.';
   }
@@ -1192,6 +1195,21 @@ async function publishRevProofs() {
         method: 'POST',
         body: { address: key.address, card },
       });
+      if (response.pending) {
+        // Sent but not seen to land. It may still land, so say so and do not
+        // invite a second, paid publish.
+        const id = response.deployId ? ` (deploy ${response.deployId.slice(0, 16)}…)` : '';
+        toast({
+          kind: 'warn',
+          title: 'Proof card sent, not yet confirmed',
+          message:
+            `The deploy${id} has not landed yet and may still land, so do not publish again now. ` +
+            'Look your address up in a few minutes; publish again only if the card is not there.',
+          timeout: 0,
+        });
+        renderChain();
+        return;
+      }
       state.wallet.revProof = {
         address: key.address,
         card,
