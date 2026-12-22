@@ -307,6 +307,7 @@ export class RholoWebClient {
     phloPrice = 1,
     fetchImpl = (input, init) => fetch(input, init),
     logger = console,
+    deployer = null,
   } = {}) {
     this.url = String(url).replace(/\/+$/, '');
     this.shardId = shardId;
@@ -317,7 +318,9 @@ export class RholoWebClient {
     this.phloPrice = phloPrice;
     this.fetchImpl = fetchImpl;
     this.logger = logger;
-    this.deployer = loadOrCreateDeployer();
+    // A caller-supplied deployer signs every deploy from this client; the REV
+    // proof registry needs the address owner's own key (rev-registry.js).
+    this.deployer = deployer ? deployerFromPrivateKey(deployer.privateKeyHex) : loadOrCreateDeployer();
     this._funded = loadFunded(this.deployer.address, this.url) ? Promise.resolve() : null;
     this._queue = Promise.resolve();
     this._network = null;
@@ -553,10 +556,22 @@ export class RholoWebClient {
           sigAlgorithm: 'secp256k1',
         };
         try {
-          const text = await this._request('/api/v1/deploy', { method: 'POST', body: payload });
-          const deployId = parseDeployResponse(text);
-          return { deployId, data, signedHash: signed.hashHex, term };
+          try {
+            const text = await this._request('/api/v1/deploy', { method: 'POST', body: payload });
+            const deployId = parseDeployResponse(text);
+            return { deployId, data, signedHash: signed.hashHex, term };
+          } catch (error) {
+            // No HTTP answer at all (a dropped connection or a timeout): the
+            // node may still have taken the deploy. Its id is its signature,
+            // so keep that and let the caller wait rather than send another.
+            if (error?.code === 'network') {
+              error.maybeSubmitted = true;
+              error.deployId = signed.signatureHex;
+            }
+            throw error;
+          }
         } catch (error) {
+          if (error?.maybeSubmitted) throw error;
           const looksLikeFunds = /phlo|balance|insufficient|pre-?charge|\bREV\b/i.test(
             `${error.message} ${error.body || ''}`,
           );
