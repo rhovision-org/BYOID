@@ -1,14 +1,17 @@
 {
   "https://playground.rhobot.net": {
     "url": "https://playground.rhobot.net",
-    "contract": "byoid:rev:registry",
+    "contract": "contracts/rev-proof-registry.rho",
     "status": "deployed",
-    "deployId": "3045022100a4605e3e27cd75bb5ad053eefe76d09e628aa8d4352459d2277b72b10ca1e29f0220196146f2d9e6893c15d071e66ac9d9959d79db951a20bdb8ef45c428f1205c72",
-    "blockNumber": 8,
+    "deployId": "3044022030ab988a26af8077c4cfd569c52fe0001b5540917694a516a148b2d1c829c27a02201a3c2582b5bd47b3f201fdc7f491ed4888063d94328dcd5387ae9747b382d3c9",
+    "blockNumber": 20,
     "networkId": "playground",
     "shardId": "/playground",
-    "checkedAt": "2026-12-17T16:55:05.698Z",
-    "error": null
+    "checkedAt": "2026-12-24T20:29:52.868Z",
+    "error": null,
+    "version": 2,
+    "uri": "rho:id:96r77idk3yrwqe8orka34ubd7riu3wduxz5cxhwgp4wycimrt47o",
+    "genesisHash": "04627886594c5fd5a213ef7d0caa6ec85801b32ef24b7be2e9162080d6c82cbe"
   },
   "https://testnet.rhobot.net": {
     "url": "https://testnet.rhobot.net",
