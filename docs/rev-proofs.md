@@ -163,6 +163,29 @@ with its deploy ID, and is not sent again. The script keeps
 `public/rev-registry-uris.js` and `contracts/deployments.json` in agreement:
 both carry the same URI, or neither does. Commit both so the app uses them.
 
+### Checking a deployed registry
+
+`node scripts/check-rev-registry.js <url>` checks a live registry with fresh
+faucet-funded keys and decodes each registry reply exactly:
+
+- only the owner changes its entry, and a refused key leaves it exactly as it
+  was;
+- malformed publishes (address too short or too long, non-string, empty or 19,001-character
+  card, wrong arity) and malformed reads are refused, and after each one the entry reads back
+  unchanged;
+- eight reads in one deploy each return the exact card and consume nothing;
+- concurrent publishes for different addresses lose nothing, and the script
+  requires at least two of them to execute in the same block;
+- two publishes for one address in one deploy leave exactly one of the two
+  cards, the entry can be replaced afterwards, and every other entry is
+  unchanged.
+
+Refusal checks are sent without the public direct-name write that a normal
+publish includes, so they exercise the registry alone; the direct name stays
+writable by anyone, as described above. The script exits non-zero on any
+failure. It does not establish merging of blocks from different validators,
+even against a multi-validator network; that needs its own qualification.
+
 ## Privacy and threat model
 
 Publishing a card deliberately reveals the provider handles you include. The
