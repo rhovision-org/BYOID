@@ -163,6 +163,16 @@ with its deploy ID, and is not sent again. The script keeps
 `public/rev-registry-uris.js` and `contracts/deployments.json` in agreement:
 both carry the same URI, or neither does. Commit both so the app uses them.
 
+### Checking a deployed registry
+
+`node scripts/check-rev-registry.js <url>` checks a live registry with fresh
+faucet-funded keys: only the owner changes its entry; malformed calls are
+refused; reads never consume state; concurrent publishes for different
+addresses lose nothing; two publishes for one address in one deploy leave
+exactly one card. It exits non-zero on any failure. On a single-validator node
+"concurrent" means several deploys in one block; blocks from different
+validators merging needs a multi-validator network.
+
 ## Privacy and threat model
 
 Publishing a card deliberately reveals the provider handles you include. The
