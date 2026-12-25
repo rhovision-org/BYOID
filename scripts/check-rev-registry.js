@@ -16,9 +16,15 @@
 //   race       two publishes for one address in one deploy leave exactly one
 //              card and a working state cell
 //
-// One validator means "concurrent" is several deploys in one block. Blocks
-// from different validators merging is the multi-validator case; run this
-// against such a network to cover it.
+// "Concurrent" here means several publishes executed in one block, which the
+// script requires to happen (it fails if no two publishes share a block hash).
+// Blocks from different validators merging is not covered: running this
+// against a multi-validator network does not by itself establish it, and it
+// needs its own qualification (#14).
+//
+// Negative calls (refusals) are sent without the public direct-name write
+// that publishProgram adds, so they touch only the registry, and each is
+// followed by a read of the exact stored entry.
 
 import { RholoClient } from '../src/rholo.js';
 import { generateDeployer } from '../src/crypto.js';
@@ -37,8 +43,24 @@ const quiet = { warn() {}, info() {}, log() {} };
 const client = (key, faucet) =>
   new RholoClient({ url, deployerKey: key, faucet, needsFaucet: faucet, deployWaitMs: 120_000, logger: quiet });
 const card = (address, tag) => Buffer.from(JSON.stringify({ v: 1, revAddress: address, tag })).toString('base64url');
-const cardsIn = (result) => [...JSON.stringify(result).matchAll(/eyJ[A-Za-z0-9_-]+/g)].map((m) => m[0]);
-const okAnswers = (result) => (JSON.stringify(result).match(/"ok":\{"ExprBool":\{"data":true\}\}/g) || []).length;
+
+// The registry's replies in a deploy result, decoded: one {ok, error, card}
+// per ExprMap the program forwarded to deployId. A card of Nil is absent from
+// the map and decodes as null.
+function str(expr) {
+  return typeof expr?.ExprString?.data === 'string' ? expr.ExprString.data : null;
+}
+function answers(result) {
+  const list = Array.isArray(result) ? result : [];
+  return list
+    .filter((item) => item && typeof item.ExprMap?.data === 'object')
+    .map(({ ExprMap: { data } }) => ({
+      ok: data.ok?.ExprBool?.data === true ? true : data.ok?.ExprBool?.data === false ? false : null,
+      error: str(data.error),
+      card: str(data.card),
+      keys: Object.keys(data).sort().join(','),
+    }));
+}
 
 let failures = 0;
 function check(name, pass, detail = {}) {
@@ -51,7 +73,7 @@ async function land(c, term) {
   if (executed.state !== 'success') {
     throw new Error(`deploy ${submitted.deployId.slice(0, 16)}… ${executed.state}: ${executed.error || ''}`);
   }
-  return executed;
+  return { ...executed, deployId: submitted.deployId };
 }
 // Replace a program's single call and reply forward with several.
 const CALL = /@found!\([^\n]*\*ret\) \|\n\s*for \(@answer <- ret\) \{ deployId!\(answer\) \}/;
@@ -60,6 +82,18 @@ function withCalls(program, calls) {
   if (out === program) throw new Error('could not rewrite the call in the program');
   return out;
 }
+// publishProgram without its public direct-name write: registry only.
+function registryOnly(program) {
+  const cut = program.indexOf(' |\n');
+  if (!program.startsWith('@"byoid:rev:') || cut < 0) throw new Error('unexpected publish program shape');
+  return program.slice(cut + 3);
+}
+// One read: exactly one reply, ok, with exactly this card (or null).
+async function readExact(c, address, expected) {
+  const got = answers((await land(c, readProgram(uri, address))).result);
+  return { pass: got.length === 1 && got[0].ok === true && got[0].card === expected, got };
+}
+const one = (list) => (list.length === 1 ? list[0] : null);
 
 console.log(`[check] ${url} registry ${uri}, ${N} keys`);
 
@@ -71,71 +105,116 @@ const transfers = keys
   .join(' | ');
 await land(payer, `new revVault(\`rho:rchain:revVault\`), deployerId(\`rho:rchain:deployerId\`) in { ${transfers} }`);
 const owners = keys.map((k) => client(k, false));
-const [A, B] = [keys[0], keys[1]];
+const [A] = keys;
 
 // owner
-const before = await land(owners[0], readProgram(uri, A.address));
-check('owner: read before any publish answers ok with no card', registryAccepted(before.result) && cardsIn(before.result).length === 0);
+let r = await readExact(owners[0], A.address, null);
+check('owner: a read before any publish answers ok with no card', r.pass, { got: r.got });
 const cardA = card(A.address, 'A');
-const pubA = await land(owners[0], publishProgram(uri, A.address, cardA));
-check('owner: the owner publishes', registryAccepted(pubA.result));
+let a = one(answers((await land(owners[0], publishProgram(uri, A.address, cardA))).result));
+check('owner: the owner publishes', a?.ok === true && a.keys === 'ok', { got: a });
+r = await readExact(owners[0], A.address, cardA);
+check('owner: the read returns exactly that card', r.pass, { got: r.got });
 const forged = card(A.address, 'forged-by-B');
-const pubB = await land(owners[1], publishProgram(uri, A.address, forged));
-check('owner: another key is refused', /only the key that owns/.test(registryRefusal(pubB.result) || ''));
-const afterB = await land(owners[0], readProgram(uri, A.address));
-check('owner: the entry is unchanged after the refusal', cardsIn(afterB.result).includes(cardA) && !cardsIn(afterB.result).includes(forged));
+a = one(answers((await land(owners[1], registryOnly(publishProgram(uri, A.address, forged)))).result));
+check('owner: another key is refused', a?.ok === false && /only the key that owns/.test(a.error || ''), { got: a });
+r = await readExact(owners[0], A.address, cardA);
+check('owner: the entry is exactly the owner\'s card afterwards', r.pass, { got: r.got });
 
-// input
-const good = publishProgram(uri, A.address, cardA);
-const swap = (list) => good.replace(`["${A.address}", "${cardA}"]`, list);
-for (const [label, list, reason] of [
-  ['a short address', `["abc", "${cardA}"]`, /address must be/],
-  ['a number for the card', `["${A.address}", 42]`, /must be strings/],
-  ['a missing card', `["${A.address}"]`, /publish takes/],
+// input: registry-only calls, each followed by an exact read
+const good = registryOnly(publishProgram(uri, A.address, cardA));
+const swap = (list) => {
+  const out = good.replace(`["${A.address}", "${cardA}"]`, list);
+  if (out === good) throw new Error('could not rewrite the publish arguments');
+  return out;
+};
+const readArgs = (list) => {
+  const program = readProgram(uri, A.address);
+  const out = program.replace(`["${A.address}"]`, list);
+  if (out === program) throw new Error('could not rewrite the read arguments');
+  return out;
+};
+for (const [label, term, reason] of [
+  ['publish: a short address', swap(`["abc", "${cardA}"]`), /address must be/],
+  ['publish: a number for the card', swap(`["${A.address}", 42]`), /must be strings/],
+  ['publish: an empty card', swap(`["${A.address}", ""]`), /the card 1-19000/],
+  ['publish: a card of 19,001 characters', swap(`["${A.address}", "${'a'.repeat(19_001)}"]`), /the card 1-19000/],
+  ['publish: a missing card', swap(`["${A.address}"]`), /publish takes/],
+  ['publish: an extra argument', swap(`["${A.address}", "${cardA}", "x"]`), /publish takes/],
+  ['read: no address', readArgs('[]'), /read takes/],
+  ['read: two addresses', readArgs(`["${A.address}", "${A.address}"]`), /read takes/],
 ]) {
-  const r = await land(owners[0], swap(list));
-  check(`input: ${label} is refused`, reason.test(registryRefusal(r.result) || ''));
+  a = one(answers((await land(owners[0], term)).result));
+  check(`input: ${label} is refused`, a?.ok === false && reason.test(a.error || ''), { got: a });
 }
+r = await readExact(owners[0], A.address, cardA);
+check('input: the entry is exactly the owner\'s card after every refusal', r.pass, { got: r.got });
 
-// concurrent
+// concurrent: publishes for different addresses at once
 const first = keys.map((k, i) => card(k.address, `concurrent-${i}`));
 const pubs = await Promise.all(owners.map((c, i) => land(c, publishProgram(uri, keys[i].address, first[i]))));
-const blocks = pubs.map((r) => r.block.blockNumber);
-check('concurrent: every publish answers ok', pubs.every((r) => registryAccepted(r.result)), { blocks });
-let lost = 0;
+const byBlock = new Map();
+for (const p of pubs) byBlock.set(p.block.blockHash, [...(byBlock.get(p.block.blockHash) || []), p.deployId]);
+const shared = [...byBlock.values()].filter((ids) => new Set(ids).size >= 2);
+check(
+  'concurrent: every publish answers exactly {"ok": true}',
+  pubs.every((p) => {
+    const x = one(answers(p.result));
+    return x?.ok === true && x.keys === 'ok';
+  }),
+);
+check('concurrent: at least two publishes executed in the same block (same-block case exercised)', shared.length > 0, {
+  blocks: pubs.map((p) => `${p.block.blockNumber}:${p.block.blockHash.slice(0, 10)}`),
+});
+let wrong = [];
 for (let i = 0; i < N; i++) {
-  const r = await land(owners[0], readProgram(uri, keys[i].address));
-  if (!cardsIn(r.result).includes(first[i])) lost++;
+  const x = await readExact(owners[0], keys[i].address, i === 0 ? first[0] : first[i]);
+  if (!x.pass) wrong.push({ i, got: x.got });
 }
-check('concurrent: no update is lost', lost === 0, { lost, of: N, sharedBlocks: N - new Set(blocks).size });
+check('concurrent: every entry reads back as exactly its own card', wrong.length === 0, { wrong });
 
-// reads
+// reads: many reads of one entry in one deploy consume nothing
 const reads = Array.from(
   { length: 8 },
   (_, j) => `new r${j} in { @found!(["${A.address}"], *r${j}) | for (@a <- r${j}) { deployId!(a) } }`,
 ).join(' | ');
-const many = await land(owners[1], withCalls(readProgram(uri, A.address), reads));
-check('reads: eight reads in one deploy all answer with the card', okAnswers(many.result) === 8 && cardsIn(many.result).filter((c) => c === first[0]).length === 8);
-const later = await land(owners[1], readProgram(uri, A.address));
-check('reads: the card is still there afterwards', cardsIn(later.result).includes(first[0]));
+const many = answers((await land(owners[1], withCalls(readProgram(uri, A.address), reads))).result);
+check('reads: eight reads in one deploy give eight exact replies', many.length === 8 && many.every((x) => x.ok === true && x.card === first[0]), {
+  replies: many.length,
+});
+r = await readExact(owners[1], A.address, first[0]);
+check('reads: the entry is unchanged afterwards', r.pass, { got: r.got });
 
-// race
+// race: two publishes for one address in one deploy
 const x = card(A.address, 'race-x');
 const y = card(A.address, 'race-y');
-const race = await land(
-  owners[0],
-  withCalls(
-    publishProgram(uri, A.address, x),
-    `new r1, r2 in { @found!(*deployerId, ["${A.address}", "${x}"], *r1) | @found!(*deployerId, ["${A.address}", "${y}"], *r2) | for (@p <- r1) { deployId!(p) } | for (@q <- r2) { deployId!(q) } }`,
-  ),
+const race = answers(
+  (
+    await land(
+      owners[0],
+      withCalls(
+        publishProgram(uri, A.address, x),
+        `new r1, r2 in { @found!(*deployerId, ["${A.address}", "${x}"], *r1) | @found!(*deployerId, ["${A.address}", "${y}"], *r2) | for (@p <- r1) { deployId!(p) } | for (@q <- r2) { deployId!(q) } }`,
+      ),
+    )
+  ).result,
 );
-check('race: both publishes answer ok', okAnswers(race.result) === 2);
-const winner = cardsIn((await land(owners[0], readProgram(uri, A.address))).result);
-check('race: exactly one of the two cards is stored', winner.includes(x) !== winner.includes(y));
+check('race: both publishes answer exactly {"ok": true}', race.length === 2 && race.every((v) => v.ok === true && v.keys === 'ok'));
+const after = answers((await land(owners[0], readProgram(uri, A.address))).result);
+const winner = one(after);
+check('race: one read reply, holding exactly one of the two cards', winner?.ok === true && (winner.card === x || winner.card === y), {
+  got: after.map((v) => ({ ok: v.ok, card: v.card === x ? 'x' : v.card === y ? 'y' : v.card })),
+});
 const next = card(A.address, 'after-race');
-await land(owners[0], publishProgram(uri, A.address, next));
-check('race: the entry still updates afterwards', cardsIn((await land(owners[0], readProgram(uri, A.address))).result).includes(next));
-check('race: other entries are untouched', cardsIn((await land(owners[0], readProgram(uri, B.address))).result).includes(first[1]));
+a = one(answers((await land(owners[0], publishProgram(uri, A.address, next))).result));
+r = await readExact(owners[0], A.address, next);
+check('race: the entry is replaced afterwards', a?.ok === true && r.pass, { got: r.got });
+wrong = [];
+for (let i = 1; i < N; i++) {
+  const v = await readExact(owners[0], keys[i].address, first[i]);
+  if (!v.pass) wrong.push({ i, got: v.got });
+}
+check(`race: all ${N - 1} other entries are exactly unchanged`, wrong.length === 0, { wrong });
 
 console.log(failures ? `[check] ${failures} check(s) failed` : '[check] all checks passed');
 process.exitCode = failures ? 1 : 0;
