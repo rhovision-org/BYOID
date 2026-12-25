@@ -46,7 +46,8 @@ const card = (address, tag) => Buffer.from(JSON.stringify({ v: 1, revAddress: ad
 
 // The registry's replies in a deploy result, decoded: one {ok, error, card}
 // per ExprMap the program forwarded to deployId. A card of Nil is absent from
-// the map and decodes as null.
+// the map and decodes as null; a card that is present but not a string
+// decodes as {malformed}, which equals nothing.
 function str(expr) {
   return typeof expr?.ExprString?.data === 'string' ? expr.ExprString.data : null;
 }
@@ -57,7 +58,9 @@ function answers(result) {
     .map(({ ExprMap: { data } }) => ({
       ok: data.ok?.ExprBool?.data === true ? true : data.ok?.ExprBool?.data === false ? false : null,
       error: str(data.error),
-      card: str(data.card),
+      // Absent means Nil (no card). Present but not a string is malformed,
+      // and is kept as such so it can never pass for "no card".
+      card: !('card' in data) ? null : (str(data.card) ?? { malformed: data.card }),
       keys: Object.keys(data).sort().join(','),
     }));
 }
@@ -136,6 +139,7 @@ const readArgs = (list) => {
 };
 for (const [label, term, reason] of [
   ['publish: a short address', swap(`["abc", "${cardA}"]`), /address must be/],
+  ['publish: a 61-character address', swap(`["${'1'.repeat(61)}", "${cardA}"]`), /address must be/],
   ['publish: a number for the card', swap(`["${A.address}", 42]`), /must be strings/],
   ['publish: an empty card', swap(`["${A.address}", ""]`), /the card 1-19000/],
   ['publish: a card of 19,001 characters', swap(`["${A.address}", "${'a'.repeat(19_001)}"]`), /the card 1-19000/],
@@ -146,9 +150,9 @@ for (const [label, term, reason] of [
 ]) {
   a = one(answers((await land(owners[0], term)).result));
   check(`input: ${label} is refused`, a?.ok === false && reason.test(a.error || ''), { got: a });
+  r = await readExact(owners[0], A.address, cardA);
+  check(`input: ${label}: the entry is exactly the owner's card afterwards`, r.pass, { got: r.got });
 }
-r = await readExact(owners[0], A.address, cardA);
-check('input: the entry is exactly the owner\'s card after every refusal', r.pass, { got: r.got });
 
 // concurrent: publishes for different addresses at once
 const first = keys.map((k, i) => card(k.address, `concurrent-${i}`));

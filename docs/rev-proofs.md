@@ -170,8 +170,8 @@ faucet-funded keys and decodes each registry reply exactly:
 
 - only the owner changes its entry, and a refused key leaves it exactly as it
   was;
-- malformed publishes (short address, non-string, empty or 19,001-character
-  card, wrong arity) and malformed reads are refused, and the entry reads back
+- malformed publishes (address too short or too long, non-string, empty or 19,001-character
+  card, wrong arity) and malformed reads are refused, and after each one the entry reads back
   unchanged;
 - eight reads in one deploy each return the exact card and consume nothing;
 - concurrent publishes for different addresses lose nothing, and the script
