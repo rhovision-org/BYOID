@@ -26,7 +26,7 @@ export const BUILT_IN_NODES = [
     group: 'RChain',
     network: 'rhobot',
     name: 'Rholang Playground',
-    url: 'https://rnodeapi.rhobot.net',
+    url: 'https://playground.rhobot.net',
     note: 'Single-node dev chain that proposes on every deploy. Test data only.',
   },
   {

@@ -147,3 +147,17 @@ BYOID is licensed under the [Apache License, Version 2.0](LICENSE).
 ---
 
 *This project continues the long-running BYOID collaboration involving participants from RChain, Holochain, DivvyDAO, FreeTrust, and other communities focused on trustworthy, user-controlled identity.*
+
+
+### Deploy signing identity
+
+Browser and server deploys share a D-1 signing gate. For the reviewed public
+Testnet and Playground endpoints, the client checks the pinned network, shard,
+and genesis against fresh primary-shard topology and exactly one block at
+height zero before automatic funding or signing. Local/custom running nodes
+must likewise advertise a consistent D-1 genesis. An unavailable, ambiguous, or
+changed identity is a refusal, not a request to sign legacy protobuf bytes.
+Advisory status caching is not consulted for writes. Read-only chain browsing
+remains independent of this signing gate. Public network resets require a new
+reviewed identity pin before writes resume; no deployment or settlement result
+is implied by the offline test matrix.
