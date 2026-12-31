@@ -9,6 +9,8 @@
 import { bs58, blake2b, keccak_256, secp256k1 } from './vendor/rholo-crypto.js';
 import { anchorName, b64url, reduceEvents, sha256B64url, unb64url } from './shared.js';
 
+import { readSigningIdentity, sameSigningChain } from './rholo-signing-identity.js';
+
 const DEPLOY_ID_RE = /([0-9a-f]{100,300})/i;
 const ANCHOR_NAME_RE = /^[A-Za-z0-9:._-]{1,200}$/;
 const ANCHOR_VALUE_RE = /^[A-Za-z0-9_-]{1,20000}$/;
@@ -136,6 +138,9 @@ export function deploySigningPreimage(data, genesisHashHex = null) {
  * BLAKE2b-256 hash and DER signature (hex).
  */
 export function signDeployData(data, privateKeyHex, { genesisHash = null } = {}) {
+  if (typeof genesisHash !== 'string' || !/^[0-9a-f]{64}$/i.test(genesisHash)) {
+    throw new Error('D-1 signing requires a verified 32-byte genesis hash');
+  }
   const serialized = encodeDeployData(data);
   const digest = blake2b(deploySigningPreimage(data, genesisHash), { dkLen: 32 });
   const signature = secp256k1.sign(digest, unhex(privateKeyHex));
@@ -330,19 +335,22 @@ export class RholoWebClient {
   setUrl(url) {
     this.url = String(url || '').trim().replace(/\/+$/, '');
     this._network = null;
-    this._genesis = null;
     this._networkAt = 0;
     this._funded = loadFunded(this.deployer.address, this.url) ? Promise.resolve() : null;
     return this.url;
   }
 
-  async _request(path, { method = 'GET', body, timeoutMs = this.timeoutMs } = {}) {
+  async _request(path, { method = 'GET', body, timeoutMs = this.timeoutMs, expectedUrl = null } = {}) {
+    if (expectedUrl !== null && this.url !== expectedUrl) {
+      throw new RholoWebError('signing destination changed', { code: 'chain-identity' });
+    }
     const url = `${this.url}${path}`;
     const init = {
       method,
       headers: { accept: 'application/json' },
       signal: AbortSignal.timeout(timeoutMs),
     };
+    if (expectedUrl !== null) { init.redirect = 'error'; init.cache = 'no-store'; }
     if (body !== undefined) {
       init.headers['content-type'] = 'application/json';
       init.body = typeof body === 'string' ? body : JSON.stringify(body);
@@ -391,40 +399,49 @@ export class RholoWebClient {
     return this._json('/api/v1/capabilities');
   }
 
+  /** Advisory network status; not used to sign writes. The short-lived
+   * cache is scoped to the endpoint, and a refresh reads topology again. */
   async network() {
-    if (this._network && Date.now() - this._networkAt < 1500) return this._network;
+    const url = this.url;
+    if (this._network && this._networkUrl === url && Date.now() - this._networkAt < 1500) return this._network;
     const status = await this.getStatus();
-    this._network = {
+    const network = {
       networkId: status.networkId || null,
       shardId: this.shardId || status.shardId || '/root',
       latestBlockNumber: Number(status.latestBlockNumber || 0),
       autopropose: Boolean(status.autopropose),
       proposeOnDeploy: Boolean(status.proposeOnDeploy),
       devMode: Boolean(status.devMode),
+      genesisHash: null,
     };
-    this._network.genesisHash = await this._genesisHash(this._network.shardId, status);
-    this._networkAt = Date.now();
-    return this._network;
-  }
-
-  /**
-   * The genesis hash deploy signatures are bound to (rholo D-1), from the
-   * node's status or its per-shard list. Null on a node that predates D-1,
-   * which verifies unbound signatures. Cached: a chain's genesis is fixed.
-   */
-  async _genesisHash(shardId, status) {
-    if (this._genesis && this._genesis.shardId === shardId) return this._genesis.hash;
-    let hash = typeof status.genesisHash === 'string' ? status.genesisHash : '';
     try {
       const listing = await this._json('/api/v1/shards');
-      const shard = (listing.shards || []).find((entry) => entry.shardId === shardId);
-      if (shard && shard.genesisHash) hash = shard.genesisHash;
+      const shard = (listing?.shards || []).find((entry) => entry.shardId === network.shardId);
+      const hash = shard?.genesisHash || status.genesisHash;
+      if (typeof hash === 'string' && /^[0-9a-f]{64}$/i.test(hash)) network.genesisHash = hash.toLowerCase();
     } catch {
-      // No /shards on this node: it predates D-1 or serves one shard.
+      // A missing advisory observation is not signing authorization.
     }
-    hash = /^[0-9a-f]{64}$/i.test(hash) ? hash.toLowerCase() : null;
-    if (hash) this._genesis = { shardId, hash };
-    return hash;
+    if (this.url !== url) throw new RholoWebError('network destination changed', { code: 'chain-identity' });
+    this._network = network;
+    this._networkUrl = url;
+    this._networkAt = Date.now();
+    return network;
+  }
+
+  /** Every signed write proves current D-1 identity, without any cache or
+   * legacy downgrade. Bind each read to the same captured destination. */
+  async signingNetwork(url) {
+    try {
+      const identity = await readSigningIdentity(
+        url, this.shardId,
+        (path) => this._json(path, { expectedUrl: url }),
+      );
+      if (this.url !== url) throw new Error('signing destination changed');
+      return identity;
+    } catch (error) {
+      throw new RholoWebError(`cannot verify deploy identity: ${error.message}`, { code: 'chain-identity' });
+    }
   }
 
   async latestBlock() {
@@ -475,8 +492,8 @@ export class RholoWebClient {
     return this.getDataAtName(name, block.blockHash);
   }
 
-  faucet(address) {
-    return this._json('/api/v1/faucet', { method: 'POST', body: { address } });
+  faucet(address, expectedUrl = null) {
+    return this._json('/api/v1/faucet', { method: 'POST', body: { address }, expectedUrl });
   }
 
   _enqueue(fn) {
@@ -485,13 +502,14 @@ export class RholoWebClient {
     return run;
   }
 
-  async _ensureFunded() {
+  async _ensureFunded(expectedUrl) {
+    if (this.url !== expectedUrl) throw new RholoWebError('funding destination changed', { code: 'chain-identity' });
     if (!this.faucetEnabled) return;
     if (!this._funded) {
       this._funded = (async () => {
         let response;
         try {
-          response = await this.faucet(this.deployer.address);
+          response = await this.faucet(this.deployer.address, expectedUrl);
         } catch (error) {
           if (/previous drip|finality|already/i.test(`${error.message} ${error.body || ''}`)) {
             storeFunded(this.deployer.address, this.url);
@@ -535,9 +553,14 @@ export class RholoWebClient {
 
   async submitDeploy(term) {
     return this._enqueue(async () => {
-      await this._ensureFunded();
+      const url = this.url;
+      const reviewed = await this.signingNetwork(url);
+      await this._ensureFunded(url);
       for (let attempt = 0; attempt < 2; attempt++) {
-        const network = await this.network();
+        const network = await this.signingNetwork(url);
+        if (!sameSigningChain(reviewed, network)) {
+          throw new RholoWebError('chain changed before signing', { code: 'chain-identity' });
+        }
         const data = {
           term,
           timestamp: Date.now(),
@@ -557,7 +580,7 @@ export class RholoWebClient {
         };
         try {
           try {
-            const text = await this._request('/api/v1/deploy', { method: 'POST', body: payload });
+            const text = await this._request('/api/v1/deploy', { method: 'POST', body: payload, expectedUrl: url });
             const deployId = parseDeployResponse(text);
             return { deployId, data, signedHash: signed.hashHex, term };
           } catch (error) {
@@ -576,8 +599,12 @@ export class RholoWebClient {
             `${error.message} ${error.body || ''}`,
           );
           if (attempt === 0 && looksLikeFunds && this.faucetEnabled) {
+            const current = await this.signingNetwork(url);
+            if (!sameSigningChain(reviewed, current)) {
+              throw new RholoWebError('chain changed before retry funding', { code: 'chain-identity' });
+            }
             this._funded = null;
-            await this._ensureFunded();
+            await this._ensureFunded(url);
             continue;
           }
           throw error;

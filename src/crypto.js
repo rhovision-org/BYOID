@@ -202,6 +202,9 @@ export function deploySigningPreimage(data, genesisHashHex = null) {
  * BLAKE2b-256 hash and DER signature (hex).
  */
 export function signDeployData(data, privateKeyHex, { genesisHash = null } = {}) {
+  if (typeof genesisHash !== 'string' || !/^[0-9a-f]{64}$/i.test(genesisHash)) {
+    throw new Error('D-1 signing requires a verified 32-byte genesis hash');
+  }
   const serialized = encodeDeployData(data);
   const digest = blake2b(deploySigningPreimage(data, genesisHash), { dkLen: 32 });
   const signature = secp256k1.sign(digest, unhex(privateKeyHex));
