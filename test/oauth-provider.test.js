@@ -35,6 +35,8 @@ import {
 } from '../public/shared.js';
 import { generateRevKey, proofCardBody, signRevProof } from '../public/rev-proof.js';
 
+const GENESIS = '04627886594c5fd5a213ef7d0caa6ec85801b32ef24b7be2e9162080d6c82cbe';
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC_DIR = path.join(ROOT, 'public');
 
@@ -154,6 +156,7 @@ async function makeRevCard({ identity, agent, links, revKey = generateRevKey() }
     proofs,
     network: 'playground',
     shardId: '/playground',
+    genesisHash: GENESIS,
     agentFingerprint: agent.fingerprint,
   });
   const bytes = utf8(canonicalize(body));
@@ -243,6 +246,7 @@ async function setup({
     now: clock.now,
     resolveDid: async (did) => resolutions.get(did) || null,
     readRevCards: async (address) => cards.get(address) || [],
+    readGenesisHash: async () => GENESIS,
     ...(maxConsents !== undefined ? { maxConsents } : {}),
     ...(maxCodes !== undefined ? { maxCodes } : {}),
   });

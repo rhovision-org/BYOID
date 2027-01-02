@@ -24,6 +24,8 @@ import {
   ratingLadder,
 } from '../src/trust.js';
 
+const GENESIS = '04627886594c5fd5a213ef7d0caa6ec85801b32ef24b7be2e9162080d6c82cbe';
+
 async function makeAgent() {
   const key = await generateAgentKey();
   return new Agent({ key, client: null, enabled: false });
@@ -126,6 +128,7 @@ async function makeRevCard({ identity, resolution, agent, links, revKey = genera
     proofs,
     network: 'playground',
     shardId: '/playground',
+    genesisHash: GENESIS,
     agentFingerprint: agent.fingerprint,
   });
   const bytes = utf8(canonicalize(body));
@@ -398,6 +401,7 @@ test('a valid REV proof card adds one factor once', async () => {
     attestations: [link.attestation],
     revAddress: revKey.address,
     revCards: [card],
+    genesisHash: GENESIS,
   });
   assert.equal(result.revProof.counted, true);
   assert.equal(result.revProof.reason, null);
@@ -415,6 +419,7 @@ test('a valid REV proof card adds one factor once', async () => {
     attestations: [link.attestation],
     revAddress: revKey.address,
     revCards: [card, card],
+    genesisHash: GENESIS,
   });
   assert.equal(duplicated.factorCount, 2);
   assert.equal(duplicated.rating, 1);
@@ -436,6 +441,7 @@ test('invalid or non-matching REV proof cards are not counted', async () => {
     attestations: [link.attestation],
     revAddress: revKey.address,
     revCards: [tampered],
+    genesisHash: GENESIS,
   });
   assert.equal(bad.factorCount, 1);
   assert.equal(bad.rating, 0);
@@ -449,6 +455,7 @@ test('invalid or non-matching REV proof cards are not counted', async () => {
     attestations: [link.attestation],
     revAddress: revKey.address,
     revCards: [],
+    genesisHash: GENESIS,
   });
   assert.equal(missing.factorCount, 1);
   assert.equal(missing.revProof.reason, 'card-missing');
@@ -470,6 +477,7 @@ test('invalid or non-matching REV proof cards are not counted', async () => {
     attestations: [link.attestation],
     revAddress: otherRevKey.address,
     revCards: [otherCard],
+    genesisHash: GENESIS,
   });
   assert.equal(mismatch.factorCount, 1);
   assert.equal(mismatch.revProof.counted, false);
@@ -483,6 +491,7 @@ test('invalid or non-matching REV proof cards are not counted', async () => {
     attestations: [link.attestation],
     revAddress: revKey.address,
     revCards: [card],
+    genesisHash: GENESIS,
   });
   assert.equal(unanchored.factorCount, 0);
   assert.equal(unanchored.rating, 0);

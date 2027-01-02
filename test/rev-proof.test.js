@@ -20,6 +20,8 @@ import {
   verifyRevProof,
 } from '../public/rev-proof.js';
 
+const GENESIS = '04627886594c5fd5a213ef7d0caa6ec85801b32ef24b7be2e9162080d6c82cbe';
+
 async function makeCard({ tamper = false } = {}) {
   const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
     'sign',
@@ -64,6 +66,7 @@ async function makeCard({ tamper = false } = {}) {
     ],
     network: 'playground',
     shardId: '/playground',
+    genesisHash: GENESIS,
     agentFingerprint: `sha256:${await sha256B64url(canonicalize(agent.publicJwk))}`,
   });
   if (tamper) body.proofs[0].handle = 'mallory';
@@ -102,6 +105,7 @@ test('REV proof cards verify with both keys and an anchored link', async () => {
     address: revKey.address,
     resolution,
     agent: agentInfo,
+    genesisHash: GENESIS,
   });
   assert.equal(result.ok, true);
   assert.equal(result.proofs.length, 1);
@@ -115,7 +119,28 @@ test('REV proof card verification rejects a changed handle', async () => {
     address: revKey.address,
     resolution,
     agent: agentInfo,
+    genesisHash: GENESIS,
   });
   assert.equal(result.ok, false);
   assert.equal(result.checks.find((check) => check.id === 'proof-0').ok, false);
+});
+
+test('REV proof cards verify only on the chain they name', async () => {
+  const { card, revKey, resolution, agentInfo } = await makeCard();
+  const verify = (candidate, genesisHash) =>
+    verifyProofCard({ card: candidate, address: revKey.address, resolution, agent: agentInfo, genesisHash });
+  for (const genesisHash of ['a'.repeat(64), undefined, null, '']) {
+    const result = await verify(card, genesisHash);
+    assert.equal(result.ok, false);
+    assert.deepEqual(result.checks.filter((check) => !check.ok).map((check) => check.id), ['chain']);
+  }
+  // Renaming the chain on a signed card breaks both signatures.
+  const moved = await verify({ ...card, genesisHash: 'a'.repeat(64) }, 'a'.repeat(64));
+  assert.deepEqual(
+    moved.checks.filter((check) => !check.ok).map((check) => check.id),
+    ['rev-signature', 'did-signature'],
+  );
+  // Version 1 cards named no chain; both absent must not count as equal.
+  const { genesisHash: _gone, ...old } = card;
+  assert.equal((await verify({ ...old, v: 1 }, undefined)).ok, false);
 });

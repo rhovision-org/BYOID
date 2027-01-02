@@ -10,13 +10,14 @@ A proof card is public JSON with these fields in the signed body:
 
 ```json
 {
-  "v": 1,
+  "v": 2,
   "type": "byoid.rev.proofs",
   "revAddress": "1111…",
   "revPublicKey": "04…",
   "did": "did:byoid:…",
   "network": "playground",
   "shardId": "/playground",
+  "genesisHash": "04627886…",
   "issuedAt": "2026-11-08T…",
   "agentFingerprint": "sha256:…",
   "proofs": [
@@ -44,10 +45,56 @@ except `didSignature` and `revSignature`.
 - `didSignature` is ES256 over the same canonical bytes.
 - The reader derives the REV address from `revPublicKey` and compares it to the
   requested address.
+- The reader compares `genesisHash` with the chain it is reading and refuses a
+  card made for any other chain, including one the network ran before a restart.
+  If the node does not identify its chain, no card verifies.
 - The reader resolves `did` on the selected rnode and verifies that every
   provider proof matches an anchored link event.
 - The agent attestation is verified against the current BYOID agent key, and
   the handle is checked against the attestation's `handleHash`.
+
+`proofs` lists only the accounts the person ticked; nothing is ticked the first
+time. Version 1 cards named no chain and are no longer accepted: publish the
+card again.
+
+## A card for another app's address
+
+rhogov and quantum-os hold their own REV key. They can ask BYOID for a card
+that names that address, without either private key leaving its app. The code is
+in [`public/card-request.js`](../public/card-request.js) and
+[`public/rev-proof.js`](../public/rev-proof.js).
+
+1. **Ask.** The app makes a fresh random `state`, keeps it, and opens
+   `<byoid>/#card-request=` followed by
+   `encodeCardRequest({ revPublicKey, genesisHash, networkId, state, returnUrl })`.
+   BYOID derives the address from the public key. `returnUrl` must be https (or
+   http on this computer) with no fragment; without one, the person copies the
+   card as text.
+2. **Choose.** BYOID shows the address and the return site. The person confirms
+   that the address is theirs, ticks the accounts to show, and the DID key signs.
+   BYOID refuses if it is on a different chain from the one in the request. A
+   request that arrives before the person has an identity or a linked account
+   waits in that browser tab.
+3. **Return.** BYOID opens `<returnUrl>#byoid-card=<response>`. The app reads it
+   with `openCardResponse(text, { state, revPublicKey, genesisHash })`, which
+   refuses an answer to any other request, key or chain.
+4. **Sign and publish.** The app signs with
+   `signCardWithRevKey(card, privateKey, { genesisHash })` and publishes with
+   `publishProgram` in a deploy from the same key, so the registry accepts it.
+
+Rules for an app that shows a card as a badge:
+
+- Verify it with `verifyProofCard` against the DID resolved on the same chain.
+- Pin the hosted BYOID server's agent key. **Never trust the key in the GitHub
+  Pages build**: its private half is public, so anyone can sign an account proof
+  with it, including one that says it is not a demo.
+- Ignore any proof marked `demo`.
+
+**What a card does not prove.** Anyone can send a request, and a person can be
+talked into confirming an address that is not theirs; that is why BYOID asks.
+The card shows that both keys agreed, not that one person holds only one
+identity. There is no way yet to withdraw a card except to publish a newer one
+for the same address or deactivate the DID.
 
 ## On-chain names
 

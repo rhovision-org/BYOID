@@ -6,6 +6,10 @@
 //   * by the DID's P-256 key (issuer/controller signature), and
 //   * by the REV address's secp256k1 key (proof of address control).
 //
+// Since version 2 a card also names the genesis hash of its chain, and a reader
+// refuses a card made for another chain. Version 1 cards had no such check and
+// are no longer accepted; publish the card again.
+//
 // Cards are written under the public rholo name byoid:rev:<address>. The
 // contract in contracts/rev-proof-registry.rho indexes the latest card for
 // Rholang consumers; readers verify signatures rather than trusting the name.
@@ -25,7 +29,8 @@ import { blake2b, secp256k1 } from './vendor/rholo-crypto.js';
 import { revAddressFromPublicKey } from './rholo-web.js';
 
 const CARD_TYPE = 'byoid.rev.proofs';
-const CARD_VERSION = 1;
+const CARD_VERSION = 2;
+const GENESIS_RE = /^[0-9a-f]{64}$/;
 const DER_SIGNATURE_RE = /^[0-9a-f]+$/i;
 
 function hexToBytes(value) {
@@ -52,6 +57,14 @@ export function revKeyFromPrivateKey(privateKeyHex) {
     address: revAddressFromPublicKey(publicKey),
     createdAt: new Date().toISOString(),
   };
+}
+
+/** The REV address of an uncompressed secp256k1 public key in hex. */
+export function revAddressFromPublicKeyHex(publicKeyHex) {
+  const publicKey = hexToBytes(publicKeyHex);
+  // Throws unless the bytes are a point on the curve, not only 65 bytes long.
+  secp256k1.ProjectivePoint.fromHex(publicKey);
+  return revAddressFromPublicKey(publicKey);
 }
 
 export function generateRevKey() {
@@ -88,8 +101,12 @@ export function proofCardBody({
   issuedAt = new Date().toISOString(),
   network = null,
   shardId = null,
+  genesisHash,
   agentFingerprint = null,
 }) {
+  if (!GENESIS_RE.test(String(genesisHash || ''))) {
+    throw new Error('a proof card needs the genesis hash of its chain');
+  }
   return {
     v: CARD_VERSION,
     type: CARD_TYPE,
@@ -98,10 +115,40 @@ export function proofCardBody({
     did,
     network,
     shardId,
+    genesisHash,
     issuedAt,
     agentFingerprint,
     proofs,
   };
+}
+
+/** Throw unless a DID-signed card names this REV key and this chain. */
+export function assertCardForKey(card, { revPublicKey, genesisHash }) {
+  if (!card || typeof card !== 'object' || card.type !== CARD_TYPE || card.v !== CARD_VERSION) {
+    throw new Error('this is not a BYOID proof card');
+  }
+  const publicKey = String(revPublicKey || '').toLowerCase();
+  if (card.revPublicKey !== publicKey || card.revAddress !== revAddressFromPublicKeyHex(publicKey)) {
+    throw new Error('the card names a different REV address');
+  }
+  if (!GENESIS_RE.test(String(genesisHash || '')) || card.genesisHash !== genesisHash) {
+    throw new Error('the card was made for a different chain');
+  }
+  if (typeof card.didSignature !== 'string' || !card.didSignature) {
+    throw new Error('the card is not signed by a BYOID identity');
+  }
+}
+
+/**
+ * Add the REV signature to a card the DID key has signed. Refuses anything that
+ * is not a proof card for this key and chain, so it cannot be used to sign
+ * other data.
+ */
+export function signCardWithRevKey(card, privateKeyHex, { genesisHash }) {
+  const key = revKeyFromPrivateKey(privateKeyHex);
+  assertCardForKey(card, { revPublicKey: key.publicKeyHex, genesisHash });
+  const { didSignature, revSignature: _replaced, ...body } = card;
+  return { ...body, didSignature, revSignature: signRevProof(privateKeyHex, utf8(canonicalize(body))) };
 }
 
 function addCheck(checks, id, label, ok, detail = '') {
@@ -111,9 +158,10 @@ function addCheck(checks, id, label, ok, detail = '') {
 
 /**
  * Verify a proof card against the DID resolution for card.did and the agent
- * public key currently trusted by this BYOID deployment.
+ * public key currently trusted by this BYOID deployment. `genesisHash` is the
+ * chain the reader is on; without it no card verifies.
  */
-export async function verifyProofCard({ card, address, resolution, agent }) {
+export async function verifyProofCard({ card, address, resolution, agent, genesisHash }) {
   const checks = [];
   const errors = [];
   const proofs = [];
@@ -124,6 +172,15 @@ export async function verifyProofCard({ card, address, resolution, agent }) {
   const bytes = utf8(canonicalize(body));
 
   addCheck(checks, 'card-type', 'Card is a BYOID REV proof card', card.type === CARD_TYPE && card.v === CARD_VERSION);
+  const chainKnown = GENESIS_RE.test(String(genesisHash || ''));
+  const chainOk = chainKnown && card.genesisHash === genesisHash;
+  addCheck(
+    checks,
+    'chain',
+    'Card was made for this chain',
+    chainOk,
+    chainOk ? '' : chainKnown ? `card is for ${card.network || 'an unnamed network'}` : 'the chain could not be identified',
+  );
   addCheck(
     checks,
     'address-match',
