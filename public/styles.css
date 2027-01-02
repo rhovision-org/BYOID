@@ -3381,3 +3381,29 @@ pre.code-block.light {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.proof-choices {
+  list-style: none;
+  margin: 8px 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.proof-choices label,
+.proof-confirm {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.proof-confirm {
+  margin: 12px 0;
+}
+
+#card-request-bar:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}

@@ -111,7 +111,9 @@ OAuth needs a server to hold client secrets and sign attestations.
    key and the DID key co-sign a public proof card. Cards are anchored at
    `byoid:rev:<address>` and indexed by the Rholang contract in
    [`contracts/rev-proof-registry.rho`](contracts/rev-proof-registry.rho). The
-   Chain tab can publish a card and look up a REV address or DID.
+   Chain tab can publish a card and look up a REV address or DID. The person
+   ticks which accounts a card shows, and another app can
+   [ask for a card for its own REV address](docs/rev-proofs.md#a-card-for-another-apps-address).
 9. A **Report a bug / request a feature** link in the help dialog that opens the
    community issue tracker.
 10. **Connect with BYOID (first increment).** BYOID acts as an OAuth 2.0 /

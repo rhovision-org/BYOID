@@ -184,6 +184,7 @@ async function verifyAttestationForLink({ agent, compact, did, link }) {
  * @param {string[]} [options.attestations] compact JWS attestations supplied by the wallet
  * @param {string|null} [options.revAddress] REV address named by the wallet's proof card
  * @param {object[]} [options.revCards]      parsed proof cards read from byoid:rev:<address>
+ * @param {string|null} [options.genesisHash] genesis of the chain the cards were read from; no card counts without it
  * @param {number} [options.requiredRating]  minimum rating requested by the relying app
  * @param {number} [options.nowMs]           clock used to age provider accounts
  */
@@ -194,6 +195,7 @@ export async function evaluateTrust({
   attestations = [],
   revAddress = null,
   revCards = [],
+  genesisHash = null,
   requiredRating = 0,
   nowMs = Date.now(),
 } = {}) {
@@ -298,6 +300,7 @@ export async function evaluateTrust({
         address: revTarget,
         resolution,
         agent,
+        genesisHash,
       });
       if (result.ok) {
         validCard = true;

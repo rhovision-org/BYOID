@@ -58,7 +58,7 @@ Thresholds are 2, 4, 8 and 16 points. Factors available today:
    `byoid:rev:<address>` verifies with `public/rev-proof.js` `verifyProofCard`
    against the resolved DID and the current agent key. A valid card counts once
    no matter how many provider proofs it lists. The DID log must be valid and
-   anchored, and the card must be signed by the DID key and the REV key and
+   anchored, and the card must name this chain, be signed by the DID key and the REV key and
    list at least one anchored provider proof.
 
 **Demo evidence caveat.** Demo provider links (`payload.demo === true`) are

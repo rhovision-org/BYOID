@@ -29,6 +29,7 @@ BYOID/
 │   ├── provider-catalog.js
 │   ├── nodes.js          # r-wallet-style rnode list / custom node storage
 │   ├── rev-proof.js      # REV proof-card signing and verification
+│   ├── card-request.js   # Card requests from apps with their own REV key
 │   ├── static-mode.js    # browser backend: live rholo writes for Pages
 │   ├── rholo-web.js      # deploy signing / tuple-space client for browsers
 │   ├── vendor/           # bundled MIT crypto (noble curves/hashes, bs58)

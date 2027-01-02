@@ -106,6 +106,7 @@ const oidcProvider = createOAuthProvider({
   publicUrl: config.publicUrl,
   resolveDid: (did) => anchors.resolve(did, { force: true }),
   readRevCards: async (address) => (await readRevProofCards(address)).cards,
+  readGenesisHash: async () => (await client.network()).genesisHash,
 });
 
 const router = new Router();
@@ -237,10 +238,11 @@ async function getChainStatus() {
   if (chainStatusCache.body && Date.now() - chainStatusCache.at < 1200) {
     return chainStatusCache.body;
   }
-  const [status, capabilities, latestBlock] = await Promise.allSettled([
+  const [status, capabilities, latestBlock, network] = await Promise.allSettled([
     client.getStatus(),
     client.getCapabilities(),
     client.latestBlock(),
+    client.network(),
   ]);
   const errors = [];
   if (status.status === 'rejected') errors.push(`status: ${status.reason.message}`);
@@ -253,6 +255,7 @@ async function getChainStatus() {
     status: status.status === 'fulfilled' ? status.value : null,
     capabilities: capabilities.status === 'fulfilled' ? capabilities.value : null,
     latestBlock: latestBlock.status === 'fulfilled' ? latestBlock.value : null,
+    genesisHash: network.status === 'fulfilled' ? network.value.genesisHash : null,
     errors,
   };
   chainStatusCache = { at: Date.now(), body };

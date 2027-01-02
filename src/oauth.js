@@ -154,6 +154,7 @@ export function createOAuthProvider({
   agent,
   resolveDid,
   readRevCards = async () => [],
+  readGenesisHash = async () => null,
   clients,
   publicUrl,
   now = () => Date.now(),
@@ -379,6 +380,7 @@ export function createOAuthProvider({
 
     const resolution = await resolveDid(did);
     const revCards = revAddress ? await readRevCards(revAddress) : [];
+    const genesisHash = revCards.length ? await readGenesisHash() : null;
     const assessment = await evaluateTrust({
       did,
       resolution,
@@ -386,6 +388,7 @@ export function createOAuthProvider({
       attestations,
       revAddress,
       revCards,
+      genesisHash,
       requiredRating: request.requiredRating,
       nowMs: now(),
     });

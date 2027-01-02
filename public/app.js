@@ -43,9 +43,11 @@ import {
   generateRevKey,
   proofCardBody,
   revKeyFromPrivateKey,
-  signRevProof,
+  signCardWithRevKey,
   verifyProofCard,
 } from './rev-proof.js';
+import { MAX_CARD_CHARS } from './rev-registry.js';
+import { cardResponse, parseCardRequest, REQUEST_HASH, requestSite } from './card-request.js';
 
 const WALLET_KEY = 'byoid.wallet.v1';
 const TAB_KEY = 'byoid.tab.v1';
@@ -53,6 +55,9 @@ const DB_NAME = 'byoid-poc';
 const DB_STORE = 'keys';
 const PRIVATE_KEY_ID = 'wallet-key';
 const REV_PROOF_KEY_ID = 'rev-proof-key';
+// A card request waiting for an answer. It outlives the page visit to an
+// account provider, but not the tab.
+const CARD_REQUEST_KEY = 'byoid.card-request.v1';
 const DEFAULT_ISSUE_FIELDS = {
   handle: true,
   email: false,
@@ -77,6 +82,9 @@ const state = {
   selectedCredentials: new Set(),
   verifier: { status: 'idle', presentation: null, result: null, error: null },
   revKey: null,
+  // Accounts ticked for the next published proof card; null until first shown.
+  proofChoice: null,
+  cardRequest: null,
   proofQuery: '',
   proofLookup: { status: 'idle', query: '', result: null, error: null },
   didCache: new Map(),
@@ -953,6 +961,7 @@ async function importWalletFile(file) {
     delete wallet.exportedAt;
     delete wallet.warning;
     wallet.version = 1;
+    state.proofChoice = null;
     state.wallet = wallet;
     state.privateKey = privateKey;
     state.keyError = null;
@@ -975,6 +984,7 @@ async function clearWallet() {
   await idbDelete(PRIVATE_KEY_ID).catch(() => {});
   await idbDelete(REV_PROOF_KEY_ID).catch(() => {});
   state.wallet = null;
+  state.proofChoice = null;
   state.privateKey = null;
   state.keyError = null;
   state.revKey = null;
@@ -1000,6 +1010,7 @@ async function startOverWithNewIdentity() {
   await idbDelete(PRIVATE_KEY_ID).catch(() => {});
   await idbDelete(REV_PROOF_KEY_ID).catch(() => {});
   state.wallet = null;
+  state.proofChoice = null;
   state.privateKey = null;
   state.keyError = null;
   state.revKey = null;
@@ -1064,7 +1075,7 @@ async function applyNode(node) {
         state.config.chain.shardId = state.chain.status.shardId;
       }
       if (state.wallet) await refreshResolution({ force: true, quiet: true });
-      state.modal = null;
+      state.modal = state.cardRequest ? { type: 'card' } : null;
       renderAll();
       const status = state.chain?.status;
       toast({
@@ -1127,14 +1138,45 @@ function anchoredProofLinks() {
   return (state.wallet?.links || []).filter((link) => linkIsAnchored(link));
 }
 
-async function buildCurrentProofCard() {
+function isDemoLink(link) {
+  return Boolean(link.demo || link.profile?.demo);
+}
+
+/** The accounts ticked for this wallet's own card: at first, those on its last one. */
+function proofChoice() {
+  if (!state.proofChoice) {
+    const last = state.wallet?.revProof?.card?.proofs || [];
+    state.proofChoice = new Set(last.map((proof) => proof.attestationHash));
+  }
+  return state.proofChoice;
+}
+
+function renderAccountChoices(chosen, scope) {
+  return `<ul class="proof-choices">${anchoredProofLinks().map((link) => `
+    <li><label>
+      <input type="checkbox" data-action="toggle-proof-account" data-scope="${scope}" data-hash="${esc(link.attestationHash)}" ${chosen.has(link.attestationHash) ? 'checked' : ''} />
+      <span><strong>${esc(link.provider)}</strong>: ${esc(link.profile?.handle || 'no username, shown as a hash')}${isDemoLink(link) ? ' <span class="badge badge-warn">demo, not a real account</span>' : ''}</span>
+    </label></li>`).join('')}</ul>`;
+}
+
+/**
+ * A card for `revPublicKey`'s address listing only the chosen accounts, signed
+ * by the DID key. The REV signature is added by whoever holds that key.
+ */
+async function buildProofCard({ revAddress, revPublicKey, chosen, expectedGenesis = null }) {
   const wallet = state.wallet;
   if (!wallet) throw new Error('Create an identity before publishing proofs.');
   requireKey();
-  const key = await ensureRevProofKey();
-  const links = anchoredProofLinks();
-  if (!links.length) {
-    throw new Error('Anchor at least one provider link before publishing a proof card.');
+  const links = anchoredProofLinks().filter((link) => chosen.has(link.attestationHash));
+  if (!links.length) throw new Error('Tick at least one account to show on the card.');
+  // Read the chain now: the network may have restarted since the page loaded.
+  state.chain = await api('/api/chain/status');
+  const genesisHash = state.chain?.genesisHash;
+  if (!genesisHash) {
+    throw new Error('The selected node did not say which chain it is on. Refresh the chain evidence and try again.');
+  }
+  if (expectedGenesis && expectedGenesis !== genesisHash) {
+    throw new Error('This network is not the one the app asked for. It may have restarted. Start again from the app.');
   }
   const proofs = links.map((link) => {
     const handle = link.profile?.handle || null;
@@ -1146,22 +1188,156 @@ async function buildCurrentProofCard() {
       attestationHash: link.attestationHash,
       linkEventId: link.event?.id || null,
       linkedAt: link.linkedAt,
-      demo: Boolean(link.demo || link.profile?.demo),
+      demo: isDemoLink(link),
     };
   });
   const body = proofCardBody({
-    revAddress: key.address,
-    revPublicKey: key.publicKeyHex,
+    revAddress,
+    revPublicKey,
     did: wallet.did,
     proofs,
     network: state.chain?.status?.networkId || null,
     shardId: state.chain?.status?.shardId || null,
+    genesisHash,
     agentFingerprint: state.agent?.fingerprint || null,
   });
-  const bytes = utf8(canonicalize(body));
-  const didSignature = b64url(await signEs256(state.privateKey, bytes));
-  const revSignature = signRevProof(key.privateKeyHex, bytes);
-  return { ...body, didSignature, revSignature };
+  const didSignature = b64url(await signEs256(state.privateKey, utf8(canonicalize(body))));
+  const card = { ...body, didSignature };
+  // Leave room for the REV signature, which is at most 72 bytes.
+  if (b64url(utf8(JSON.stringify(card))).length > MAX_CARD_CHARS - 200) {
+    throw new Error('That is too many accounts for one card. Untick some and try again.');
+  }
+  return card;
+}
+
+// ── card requests from other apps ───────────────────────────────────────────
+
+function loadCardRequest() {
+  const hash = window.location.hash.slice(1);
+  let text = null;
+  try {
+    if (hash.startsWith(REQUEST_HASH)) {
+      text = hash.slice(REQUEST_HASH.length);
+      window.history.replaceState({}, '', `${window.location.pathname}${window.location.search}`);
+    } else {
+      text = sessionStorage.getItem(CARD_REQUEST_KEY);
+    }
+    if (!text) return;
+    const request = parseCardRequest(text);
+    sessionStorage.setItem(CARD_REQUEST_KEY, text);
+    state.cardRequest = { request, chosen: new Set(), mine: false, response: null, error: null };
+    state.modal = { type: 'card' };
+  } catch (error) {
+    sessionStorage.removeItem(CARD_REQUEST_KEY);
+    toast({ kind: 'bad', title: 'That card request cannot be used', message: `${error.message}. Start again from the app.` });
+  }
+}
+
+function dropCardRequest() {
+  sessionStorage.removeItem(CARD_REQUEST_KEY);
+  state.cardRequest = null;
+  if (state.modal?.type === 'card') state.modal = null;
+  renderCardRequestBar();
+  renderModal();
+}
+
+function renderCardRequestBar() {
+  const bar = $('#card-request-bar');
+  if (!bar) return;
+  bar.hidden = !state.cardRequest;
+  if (!state.cardRequest) {
+    bar.innerHTML = '';
+    return;
+  }
+  const { name, site } = requestSite(state.cardRequest.request.returnUrl);
+  bar.innerHTML = `<strong>${esc(name || site || 'An app')} is waiting for a proof card.</strong>
+    <button class="btn btn-secondary btn-sm" data-action="open-card-request">Continue</button>
+    <button class="btn btn-ghost btn-sm" data-action="drop-card-request">Cancel the request</button>`;
+}
+
+/** What still has to happen before the request can be signed, or null. */
+function cardRequestBlocker(request) {
+  const here = state.chain?.genesisHash;
+  if (!here) return { text: 'The selected node is not answering, so BYOID cannot tell which chain it is on.', node: STATIC_MODE };
+  if (here !== request.genesisHash) {
+    return {
+      text: `This request is for ${request.networkId || 'another network'}, and BYOID is on ${state.chain?.status?.networkId || 'a different one'}. ${STATIC_MODE ? 'Switch networks to continue. Your identity must be recorded there too.' : 'This BYOID server works with one network only.'}`,
+      node: STATIC_MODE,
+    };
+  }
+  if (!state.wallet) return { text: 'Create or import your BYOID identity first. This request will wait.' };
+  if (!state.privateKey) return { text: 'Your signing key is not in this browser. Import your wallet backup first. This request will wait.' };
+  if (!walletCreateAnchored()) return { text: 'Anchor your identity on this network first. This request will wait.' };
+  if (!anchoredProofLinks().length) return { text: 'Connect and anchor at least one account first. This request will wait.' };
+  return null;
+}
+
+function renderCardRequestModal() {
+  const { request, chosen, mine, response, error } = state.cardRequest;
+  const { name, site } = requestSite(request.returnUrl);
+  const who = name || site || 'An app';
+  const blocker = cardRequestBlocker(request);
+  const head = `<div class="modal-head">
+      <div><p class="eyebrow">Optional identity proof</p><h2 id="card-modal-title">Prove who you are to ${esc(name || site || 'an app')}</h2></div>
+      <button class="modal-close" data-action="close-modal" aria-label="Close">×</button>
+    </div>`;
+  const wrap = (body) => `<div class="modal-backdrop" data-action="close-modal">
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="card-modal-title">${head}${body}</div></div>`;
+  if (response) {
+    return wrap(`<p>Your identity has signed the card. Copy it and paste it into the app that asked for it.</p>
+      <textarea class="node-input" id="card-response" rows="5" readonly>${esc(response)}</textarea>
+      <div class="card-actions"><button class="btn btn-primary" data-action="copy-card-response">Copy the card</button>
+      <button class="btn btn-secondary" data-action="drop-card-request">Done</button></div>`);
+  }
+  const address = `<p class="small muted">REV address</p><div class="proof-address"><code>${esc(request.revAddress)}</code></div>`;
+  if (blocker) {
+    return wrap(`${address}<div class="demo-callout"><div><strong>Not ready yet.</strong> ${esc(blocker.text)}</div></div>
+      <div class="card-actions">${blocker.node ? '<button class="btn btn-primary" data-action="open-node-picker">Choose a network</button>' : ''}
+      <button class="btn btn-secondary" data-action="close-modal">Close</button>
+      <button class="btn btn-ghost" data-action="drop-card-request">Cancel the request</button></div>`);
+  }
+  return wrap(`<p class="card-lede">${esc(who)} asks you to link your BYOID identity to this REV address and show accounts you control.${name || !site ? '' : ' BYOID does not recognise this site.'}</p>
+    ${address}
+    <label class="proof-confirm"><input type="checkbox" data-action="confirm-card-address" ${mine ? 'checked' : ''} />
+      <span><strong>This is my own address.</strong> Compare it with the address the app shows as yours. If it belongs to someone else, they could pass your accounts off as theirs.</span></label>
+    <h4>Accounts to show</h4>
+    ${renderAccountChoices(chosen, 'request')}
+    <div class="demo-callout"><div><strong>This can become permanent and public.</strong> Once the app publishes the card, anyone can connect this address, and everything done with it, to your DID and the accounts you tick. Your DID's public record already lists all your linked accounts as hashes.</div></div>
+    ${error ? `<div class="demo-callout callout-error"><strong>Not signed.</strong> ${esc(error)}</div>` : ''}
+    <div class="card-actions">
+      <button class="btn btn-accent" data-action="sign-card-request" ${mine && chosen.size ? '' : 'disabled'}>${request.returnUrl ? `Sign and return to ${esc(who)}` : 'Sign the card'}</button>
+      <button class="btn btn-ghost" data-action="drop-card-request">Cancel the request</button>
+    </div>`);
+}
+
+function updateCardSignButton() {
+  const button = $('[data-action="sign-card-request"]');
+  const pending = state.cardRequest;
+  if (button) button.disabled = !(pending?.mine && pending.chosen.size);
+}
+
+async function signCardRequest() {
+  const pending = state.cardRequest;
+  if (!pending?.mine || !pending.chosen.size || cardRequestBlocker(pending.request)) return;
+  try {
+    const { request, chosen } = pending;
+    const card = await buildProofCard({
+      revAddress: request.revAddress,
+      revPublicKey: request.revPublicKey,
+      chosen,
+      expectedGenesis: request.genesisHash,
+    });
+    const answer = cardResponse(request, card);
+    if (answer.url) {
+      sessionStorage.removeItem(CARD_REQUEST_KEY);
+      window.location.assign(answer.url);
+      return;
+    }
+    pending.response = answer.text;
+  } catch (error) {
+    pending.error = error.message;
+  }
+  renderModal();
 }
 
 // What happened to the registry index, in a sentence for the publish toast.
@@ -1190,7 +1366,12 @@ async function publishRevProofs() {
   await withBusy('Signing and anchoring the REV proof card…', async () => {
     try {
       const key = await ensureRevProofKey();
-      const card = await buildCurrentProofCard();
+      const signed = await buildProofCard({
+        revAddress: key.address,
+        revPublicKey: key.publicKeyHex,
+        chosen: proofChoice(),
+      });
+      const card = signCardWithRevKey(signed, key.privateKeyHex, { genesisHash: signed.genesisHash });
       const response = await api('/api/rev/publish', {
         method: 'POST',
         body: { address: key.address, card },
@@ -1269,6 +1450,7 @@ async function lookupRevProofs(address) {
         address,
         resolution,
         agent,
+        genesisHash: state.chain?.genesisHash,
       });
       verified.push({ ...result, card, resolution });
     } catch (error) {
@@ -2720,10 +2902,17 @@ function renderProofLookupResult() {
   return '';
 }
 
+function canPublishProofs() {
+  return Boolean(
+    state.wallet && state.privateKey && walletCreateAnchored() &&
+      anchoredProofLinks().some((link) => proofChoice().has(link.attestationHash)),
+  );
+}
+
 function renderProofPublisher() {
   const key = state.revKey;
   const links = anchoredProofLinks();
-  const canPublish = Boolean(state.wallet && state.privateKey && walletCreateAnchored() && links.length);
+  const canPublish = canPublishProofs();
   const hasPublished = Boolean(state.wallet?.revProof?.receipt);
   return `
     <div class="card proof-publisher">
@@ -2737,8 +2926,9 @@ function renderProofPublisher() {
           ? `<div class="proof-address"><code>${esc(key.address)}</code><button class="btn btn-ghost btn-sm" data-action="copy-rev-address">${uiIcon('copy')} Copy</button></div>`
           : '<div class="proof-empty">A REV proof key will be generated in this browser when you publish.</div>'
       }
+      ${links.length ? `<p class="small" style="margin:14px 0 0"><strong>Accounts to show</strong></p>${renderAccountChoices(proofChoice(), 'own')}` : ''}
       <div class="proof-publish-row">
-        <span class="small muted">${links.length} anchored provider proof${links.length === 1 ? '' : 's'}. Publishing reveals these handles publicly; attestations contain hashes only.</span>
+        <span class="small muted">Only the accounts you tick are listed. Their usernames become public, permanently linked to this address.</span>
         <button class="btn btn-primary btn-sm" data-action="publish-rev-proofs" ${canPublish ? '' : 'disabled'}>
           ${uiIcon('layers')} ${hasPublished ? 'Refresh REV proof card' : 'Publish REV proof card'}
         </button>
@@ -3348,6 +3538,7 @@ function renderModal() {
   else if (modal.type === 'present') html = renderPresentModal();
   else if (modal.type === 'import') html = renderImportModal();
   else if (modal.type === 'help') html = renderHelpModal(modal);
+  else if (modal.type === 'card' && state.cardRequest) html = renderCardRequestModal();
   root.innerHTML = html;
 }
 
@@ -3360,6 +3551,7 @@ function renderAll() {
   renderWallet();
   renderVerify();
   renderChain();
+  renderCardRequestBar();
   renderModal();
   renderProgress();
 }
@@ -3686,6 +3878,19 @@ document.addEventListener('click', async (event) => {
       case 'publish-rev-proofs':
         await publishRevProofs();
         break;
+      case 'open-card-request':
+        state.modal = { type: 'card' };
+        renderModal();
+        break;
+      case 'drop-card-request':
+        dropCardRequest();
+        break;
+      case 'sign-card-request':
+        await signCardRequest();
+        break;
+      case 'copy-card-response':
+        await copyText(state.cardRequest?.response || '', 'Card copied');
+        break;
       case 'open-node-picker':
         state.modal = {
           type: 'node',
@@ -3774,6 +3979,21 @@ document.addEventListener('change', async (event) => {
     else state.selectedCredentials.delete(target.dataset.credentialId);
     renderModal();
   }
+  if (target.dataset.action === 'toggle-proof-account') {
+    const own = target.dataset.scope === 'own';
+    const chosen = own ? proofChoice() : state.cardRequest?.chosen;
+    if (target.checked) chosen?.add(target.dataset.hash);
+    else chosen?.delete(target.dataset.hash);
+    // Update only the button: a full render would lose the focus and scroll position.
+    if (own) {
+      const button = $('[data-action="publish-rev-proofs"]');
+      if (button) button.disabled = !canPublishProofs();
+    } else updateCardSignButton();
+  }
+  if (target.dataset.action === 'confirm-card-address' && state.cardRequest) {
+    state.cardRequest.mine = target.checked;
+    updateCardSignButton();
+  }
   if (target.dataset.action === 'select-rnode' && state.modal?.type === 'node') {
     state.modal.nodeId = target.value;
     state.modal.draft = null;
@@ -3791,6 +4011,14 @@ document.addEventListener('keydown', (event) => {
     state.modal = null;
     renderModal();
   }
+});
+
+// A request opened in a tab that already shows BYOID changes only the fragment.
+window.addEventListener('hashchange', () => {
+  if (!window.location.hash.startsWith(`#${REQUEST_HASH}`)) return;
+  loadCardRequest();
+  renderCardRequestBar();
+  renderModal();
 });
 
 // Drag and drop a presentation file onto the verify card.
@@ -3844,6 +4072,7 @@ async function boot() {
     if (state.tab !== 'wallet' && state.tab !== 'verify' && state.tab !== 'chain') state.tab = 'wallet';
     renderTabs();
     await processUrlHints();
+    loadCardRequest();
     renderAll();
   } catch (error) {
     console.error(error);
